@@ -18,6 +18,10 @@
 
 set -euo pipefail
 
+# Surface the exact failing command as a GitHub Actions annotation
+# (visible via the check-runs API even when raw logs are inaccessible).
+trap 'echo "::error::av1-pipeline failed rc=$? line=$LINENO cmd=$BASH_COMMAND"' ERR
+
 SOURCE_URL="https://dasan.ir/account/direct_download/15861913/7ccda97c70a0fd7b85b37b061a702c6105a84387720699546256df682fe18582/Avengers.Doomsday.2026.1080p.WEB-DL.LMHD.SoftSub.MarvelVerse.mkv"
 SOURCE_NAME="Avengers.Doomsday.2026.1080p.WEB-DL.LMHD.SoftSub.MarvelVerse.mkv"
 FINAL_NAME="Avengers.Doomsday.2026.1080p.WEB-DL.LMHD.SoftSub.MarvelVerse.AV1.mkv"
@@ -666,10 +670,7 @@ prepare_pipeline() {
   emit_prepare_outputs
 }
 
-probe_pipeline() {
-  download_source "$SOURCE_NAME"
-  probe_source "$SOURCE_NAME"
-  bench_presets "$SOURCE_NAME"
+assemble_probe_report() {
   {
     echo ""
     echo "## Source probe"
@@ -683,6 +684,13 @@ probe_pipeline() {
     cat bench-report.md
   } > PROBE-REPORT.md
   cat PROBE-REPORT.md
+}
+
+probe_pipeline() {
+  download_source "$SOURCE_NAME"
+  probe_source "$SOURCE_NAME"
+  bench_presets "$SOURCE_NAME"
+  assemble_probe_report
 }
 
 test_pipeline() {
@@ -751,6 +759,7 @@ main() {
     cleanup-src) shift; cleanup_src_release "$@" ;;
     prepare-pipeline) shift; prepare_pipeline "$@" ;;
     probe-pipeline) shift; probe_pipeline "$@" ;;
+    assemble-probe-report) shift; assemble_probe_report "$@" ;;
     test-pipeline) shift; test_pipeline "$@" ;;
     *) echo "usage: av1-pipeline.sh <install-tools|download-source|probe-source|find-crf|bench|make-chunks|emit-prepare-outputs|upload-src-chunks|download-release-asset|encode-chunk|encode-one|finalize-mux|verify-final|publish-final|cleanup-src|prepare-pipeline|probe-pipeline|test-pipeline> [args]" >&2; exit 2 ;;
   esac

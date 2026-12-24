@@ -109,11 +109,22 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install tools (ffmpeg, ab-av1, ffmpeg-video-editor skill)
         run: bash scripts/av1-pipeline.sh install-tools
-      - name: Download source, probe it, bench ab-av1 presets 4 and 6
-        run: bash scripts/av1-pipeline.sh probe-pipeline
+      - name: Download source
+        run: bash scripts/av1-pipeline.sh download-source "Avengers.Doomsday.2026.1080p.WEB-DL.LMHD.SoftSub.MarvelVerse.mkv"
+      - name: Probe source (skill probe.sh)
+        run: bash scripts/av1-pipeline.sh probe-source "Avengers.Doomsday.2026.1080p.WEB-DL.LMHD.SoftSub.MarvelVerse.mkv"
+      - name: Bench ab-av1 presets 4 and 6
+        run: bash scripts/av1-pipeline.sh bench "Avengers.Doomsday.2026.1080p.WEB-DL.LMHD.SoftSub.MarvelVerse.mkv"
+      - name: Assemble probe report
+        if: ${{ !cancelled() }}
+        run: bash scripts/av1-pipeline.sh assemble-probe-report
       - name: Summary
-        run: cat PROBE-REPORT.md >> "$GITHUB_STEP_SUMMARY"
+        if: ${{ !cancelled() }}
+        run: |
+          cat PROBE-REPORT.md >> "$GITHUB_STEP_SUMMARY" || true
+          cat probe-summary.txt >> "$GITHUB_STEP_SUMMARY" || true
       - name: Upload probe report
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
           name: probe-report
