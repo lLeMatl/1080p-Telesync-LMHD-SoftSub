@@ -27,7 +27,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: compress-av1-${{ github.ref }}-${{ inputs.mode }}
+  group: compress-av1-${{ github.ref }}
   cancel-in-progress: false
 
 env:
@@ -141,8 +141,8 @@ jobs:
 
   encode:
     name: Encode segment ${{ matrix.index }}
-    if: ${{ inputs.mode == 'real' }}
-    needs: prepare
+    needs: [route, prepare]
+    if: ${{ needs.route.outputs.mode == 'real' }}
     runs-on: ubuntu-latest
     timeout-minutes: 360
     strategy:
