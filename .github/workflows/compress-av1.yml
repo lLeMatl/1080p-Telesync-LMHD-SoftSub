@@ -1,0 +1,244 @@
+name: Compress to AV1 (ab-av1 + FFmpeg Video Editor Skill)
+
+# Manual dispatch only, so nothing runs accidentally on push.
+#   mode=probe : download the source on the runner, probe it with the
+#                FFmpeg Video Editor Skill (scripts/probe.sh) and bench
+#                ab-av1 sample-encodes. No encoding of the full film.
+#   mode=test  : run the exact pipeline on a tiny synthetic clip.
+#   mode=real  : full job - ab-av1 crf-search (VMAF 97 -> 96 -> 95,
+#                --thorough, SVT-AV1 preset 4), parallel segment encodes,
+#                lossless concat, audio/subtitles stream-copied, published
+#                as a GitHub Release.
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Pipeline mode"
+        required: true
+        default: "probe"
+        type: choice
+        options:
+          - probe
+          - test
+          - real
+
+permissions:
+  contents: write
+
+concurrency:
+  group: compress-av1-${{ github.ref }}-${{ inputs.mode }}
+  cancel-in-progress: false
+
+env:
+  FINAL_NAME: "Avengers.Doomsday.2026.1080p.WEB-DL.LMHD.SoftSub.MarvelVerse.AV1.mkv"
+
+jobs:
+  # ---------------------------------------------------------- test mode ---
+  test:
+    name: Pipeline test (synthetic clip)
+    if: ${{ inputs.mode == 'test' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      PRESET: "8"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install tools (ffmpeg, ab-av1, ffmpeg-video-editor skill)
+        run: bash scripts/av1-pipeline.sh install-tools
+      - name: Run pipeline on synthetic clip
+        run: bash scripts/av1-pipeline.sh test-pipeline
+      - name: Upload test output
+        uses: actions/upload-artifact@v4
+        with:
+          name: av1-pipeline-test
+          path: test-output/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+  # --------------------------------------------------------- probe mode ---
+  probe:
+    name: Probe source + bench presets
+    if: ${{ inputs.mode == 'probe' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install tools (ffmpeg, ab-av1, ffmpeg-video-editor skill)
+        run: bash scripts/av1-pipeline.sh install-tools
+      - name: Download source, probe it, bench ab-av1 presets 4 and 6
+        run: bash scripts/av1-pipeline.sh probe-pipeline
+      - name: Summary
+        run: cat PROBE-REPORT.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload probe report
+        uses: actions/upload-artifact@v4
+        with:
+          name: probe-report
+          path: |
+            PROBE-REPORT.md
+            probe.json
+            probe-summary.txt
+            probe.env
+            bench-report.md
+            bench-preset4.ndjson
+            bench-preset6.ndjson
+          if-no-files-found: warn
+          retention-days: 7
+
+  # ---------------------------------------------------------- real mode ---
+  prepare:
+    name: Probe, ab-av1 CRF search, split into chunks
+    if: ${{ inputs.mode == 'real' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    env:
+      PRESET: "4"
+    outputs:
+      crf: ${{ steps.plan.outputs.crf }}
+      preset: ${{ steps.plan.outputs.preset }}
+      pix_fmt: ${{ steps.plan.outputs.pix_fmt }}
+      duration_sec: ${{ steps.plan.outputs.duration_sec }}
+      target_vmaf: ${{ steps.plan.outputs.target_vmaf }}
+      src_tag: ${{ steps.plan.outputs.src_tag }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+      segment_count: ${{ steps.plan.outputs.segment_count }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install tools (ffmpeg, ab-av1, ffmpeg-video-editor skill)
+        run: bash scripts/av1-pipeline.sh install-tools
+      - name: Download, probe, CRF search (ab-av1), make chunks
+        id: plan
+        run: bash scripts/av1-pipeline.sh prepare-pipeline
+      - name: Upload chunks to temporary release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: bash scripts/av1-pipeline.sh upload-src-chunks "$SRC_TAG"
+      - name: Upload plan artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: plan
+          path: |
+            probe.env
+            crf.env
+            chunks.json
+            probe.json
+            probe-summary.txt
+            crf-search.ndjson
+            prepare-outputs.env
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Summary
+        run: |
+          {
+            echo "## AV1 prepare"
+            echo ""
+            cat prepare-outputs.env
+            echo ""
+            cat probe-summary.txt
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  encode:
+    name: Encode segment ${{ matrix.index }}
+    if: ${{ inputs.mode == 'real' }}
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      max-parallel: 12
+      matrix:
+        include: ${{ fromJSON(needs.prepare.outputs.matrix) }}
+    env:
+      SRC_TAG: ${{ needs.prepare.outputs.src_tag }}
+      CHUNK_NAME: ${{ matrix.chunk }}
+      INDEX: ${{ matrix.index }}
+      CRF: ${{ needs.prepare.outputs.crf }}
+      PRESET: ${{ needs.prepare.outputs.preset }}
+      PIX_FMT: ${{ needs.prepare.outputs.pix_fmt }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install tools (ffmpeg, ab-av1)
+        run: bash scripts/av1-pipeline.sh install-tools
+      - name: Download chunk and encode with ab-av1 + SVT-AV1
+        run: bash scripts/av1-pipeline.sh encode-one
+      - name: Upload encoded segment
+        uses: actions/upload-artifact@v4
+        with:
+          name: enc-${{ matrix.index }}
+          path: enc${{ matrix.index }}.mkv
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+  finalize:
+    name: Concat, mux, verify and publish AV1 release
+    if: ${{ inputs.mode == 'real' }}
+    needs: [prepare, encode]
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    env:
+      SRC_TAG: ${{ needs.prepare.outputs.src_tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install tools (ffmpeg, ab-av1, ffmpeg-video-editor skill)
+        run: bash scripts/av1-pipeline.sh install-tools
+      - name: Download plan artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: plan
+          path: plan
+      - name: Download encoded segments
+        uses: actions/download-artifact@v4
+        with:
+          pattern: enc-*
+          path: enc
+          merge-multiple: true
+      - name: Download audio/subtitles asset
+        run: |
+          if python3 -c "import json,sys; sys.exit(0 if json.load(open('plan/chunks.json'))['has_audiosubs'] else 1)"; then
+            bash scripts/av1-pipeline.sh download-release-asset "$SRC_TAG" audiosubs.mkv audiosubs.mkv
+          else
+            echo "no audio/subtitles in source"
+            : > audiosubs.mkv
+          fi
+      - name: Concat segments (skill concat.sh) and mux audio/subtitles
+        run: bash scripts/av1-pipeline.sh finalize-mux
+      - name: Verify final file (probe + decode spot-checks + report)
+        run: bash scripts/av1-pipeline.sh verify-final "$FINAL_NAME"
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: bash scripts/av1-pipeline.sh publish-final "av1-${{ github.run_id }}" "$FINAL_NAME"
+      - name: Summary
+        run: |
+          {
+            echo "## AV1 result"
+            echo ""
+            cat REPORT.md
+            echo ""
+            echo "Release:"
+            cat release-url.txt
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload backup artifact
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: Avengers-Doomsday-2026-AV1
+          path: |
+            *.part*
+            *AV1.mkv
+            REPORT.md
+            sha256.txt
+            sha256-parts.txt
+          if-no-files-found: warn
+          retention-days: 7
+          compression-level: 0
+      - name: Clean up temporary chunk release
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: bash scripts/av1-pipeline.sh cleanup-src "$SRC_TAG"
