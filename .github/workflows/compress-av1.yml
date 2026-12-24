@@ -14,6 +14,10 @@ name: Compress to AV1 (ab-av1 + FFmpeg Video Editor Skill)
 # do not encode anything. Pushes only trigger when this workflow or
 # scripts/av1-pipeline.sh changed.
 # Pipeline validated on a synthetic clip (mode=test, run 51685783277).
+# Source probed (run 51689099124): HEVC Main10 1920x1080@60fps, yuv420p10le,
+# bt709 SDR, 8483s, 1xAAC + 1xSRT. ab-av1 bench at CRF30: preset4 predicts
+# ~9.2h single-runner encode, preset6 ~5.2h -> real mode uses preset 4 with
+# parallel segments (target <=90min encode per segment).
 
 on:
   push:
