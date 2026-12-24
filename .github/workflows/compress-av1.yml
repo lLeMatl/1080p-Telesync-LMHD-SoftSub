@@ -37,6 +37,7 @@ on:
 
 permissions:
   contents: write
+  issues: write
 
 concurrency:
   group: compress-av1-${{ github.ref }}
@@ -118,6 +119,11 @@ jobs:
       - name: Assemble probe report
         if: ${{ !cancelled() }}
         run: bash scripts/av1-pipeline.sh assemble-probe-report
+      - name: Emit probe values as notices
+        if: ${{ !cancelled() }}
+        run: |
+          while IFS= read -r line; do echo "::notice::PROBE $line"; done < probe.env || true
+          while IFS= read -r line; do [ -n "$line" ] && echo "::notice::BENCH $line"; done < bench-report.md || true
       - name: Summary
         if: ${{ !cancelled() }}
         run: |
