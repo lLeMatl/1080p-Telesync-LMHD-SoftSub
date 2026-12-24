@@ -1,16 +1,27 @@
 name: Compress to AV1 (ab-av1 + FFmpeg Video Editor Skill)
 
-# Manual dispatch only, so nothing runs accidentally on push.
-#   mode=probe : download the source on the runner, probe it with the
-#                FFmpeg Video Editor Skill (scripts/probe.sh) and bench
-#                ab-av1 sample-encodes. No encoding of the full film.
-#   mode=test  : run the exact pipeline on a tiny synthetic clip.
-#   mode=real  : full job - ab-av1 crf-search (VMAF 97 -> 96 -> 95,
-#                --thorough, SVT-AV1 preset 4), parallel segment encodes,
-#                lossless concat, audio/subtitles stream-copied, published
-#                as a GitHub Release.
+# Modes are launched by a token in the HEAD commit message, because
+# workflow_dispatch only works for workflows on the default branch:
+#   [av1:test]  : run the exact pipeline on a tiny synthetic clip.
+#   [av1:probe] : download the source on the runner, probe it with the
+#                 FFmpeg Video Editor Skill (scripts/probe.sh) and bench
+#                 ab-av1 sample-encodes. No encoding of the full film.
+#   [av1:real]  : full job - ab-av1 crf-search (VMAF 97 -> 96 -> 95,
+#                 --thorough, SVT-AV1 preset 4), parallel segment encodes,
+#                 lossless concat, audio/subtitles stream-copied, published
+#                 as a GitHub Release.
+# Pushes without a token (or after merging to main, workflow_dispatch)
+# do not encode anything. Pushes only trigger when this workflow or
+# scripts/av1-pipeline.sh changed.
 
 on:
+  push:
+    branches:
+      - main
+      - "arena/**"
+    paths:
+      - ".github/workflows/compress-av1.yml"
+      - "scripts/av1-pipeline.sh"
   workflow_dispatch:
     inputs:
       mode:
@@ -34,10 +45,39 @@ env:
   FINAL_NAME: "Avengers.Doomsday.2026.1080p.WEB-DL.LMHD.SoftSub.MarvelVerse.AV1.mkv"
 
 jobs:
+  # ------------------------------------------------------------- route ----
+  route:
+    name: Determine pipeline mode
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      mode: ${{ steps.mode.outputs.mode }}
+    steps:
+      - name: Mode from dispatch input or commit-message token
+        id: mode
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_MODE: ${{ inputs.mode }}
+          HEAD_COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
+        run: |
+          mode="none"
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ -n "$INPUT_MODE" ]; then
+            mode="$INPUT_MODE"
+          else
+            case "$HEAD_COMMIT_MESSAGE" in
+              *"[av1:test]"*) mode="test" ;;
+              *"[av1:probe]"*) mode="probe" ;;
+              *"[av1:real]"*) mode="real" ;;
+            esac
+          fi
+          echo "mode=$mode" >> "$GITHUB_OUTPUT"
+          echo "Pipeline mode: $mode" >> "$GITHUB_STEP_SUMMARY"
+
   # ---------------------------------------------------------- test mode ---
   test:
     name: Pipeline test (synthetic clip)
-    if: ${{ inputs.mode == 'test' }}
+    needs: route
+    if: ${{ needs.route.outputs.mode == 'test' }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
@@ -60,7 +100,8 @@ jobs:
   # --------------------------------------------------------- probe mode ---
   probe:
     name: Probe source + bench presets
-    if: ${{ inputs.mode == 'probe' }}
+    needs: route
+    if: ${{ needs.route.outputs.mode == 'probe' }}
     runs-on: ubuntu-latest
     timeout-minutes: 180
     steps:
@@ -89,7 +130,8 @@ jobs:
   # ---------------------------------------------------------- real mode ---
   prepare:
     name: Probe, ab-av1 CRF search, split into chunks
-    if: ${{ inputs.mode == 'real' }}
+    needs: route
+    if: ${{ needs.route.outputs.mode == 'real' }}
     runs-on: ubuntu-latest
     timeout-minutes: 330
     env:
@@ -174,8 +216,8 @@ jobs:
 
   finalize:
     name: Concat, mux, verify and publish AV1 release
-    if: ${{ inputs.mode == 'real' }}
-    needs: [prepare, encode]
+    needs: [route, prepare, encode]
+    if: ${{ needs.route.outputs.mode == 'real' }}
     runs-on: ubuntu-latest
     timeout-minutes: 300
     env:
