@@ -131,7 +131,7 @@ probe_source() {
   "$SKILL_DIR/scripts/probe.sh" "$file" > probe-summary.txt 2>/dev/null || true
   cat probe-summary.txt 2>/dev/null || true
   python3 - probe.json <<'PY'
-import json, fractions, sys
+import json, fractions, re, sys
 d = json.load(open(sys.argv[1]))
 fmt = d.get("format", {})
 streams = d.get("streams", [])
@@ -172,9 +172,15 @@ env = {
     "SUB_COUNT": str(len(subs)),
     "SUB_CODECS": ",".join(s.get("codec_name", "?") for s in subs),
 }
+def clean(v):
+    # probe.env is sourced by bash (`set -a; . ./probe.env`); values such as
+    # HEVC profile "Main 10" contain spaces and would be executed as a
+    # command (exit 127). Normalise to a shell-safe token.
+    return re.sub(r"[^A-Za-z0-9_.,:+\-/]", "_", str(v))
+
 with open("probe.env", "w") as f:
     for k, val in env.items():
-        f.write(f"{k}={val}\n")
+        f.write(f"{k}={clean(val)}\n")
 print("[av1-pipeline] probe.env:")
 print(open("probe.env").read())
 PY
@@ -676,12 +682,12 @@ assemble_probe_report() {
     echo "## Source probe"
     echo ""
     echo '```'
-    cat probe.env
+    cat probe.env || echo "(probe.env missing)"
     echo '```'
     echo ""
     echo "## Bench (ab-av1 sample-encode, CRF 30)"
     echo ""
-    cat bench-report.md
+    cat bench-report.md || echo "(bench report missing - bench step failed)"
   } > PROBE-REPORT.md
   cat PROBE-REPORT.md
 }

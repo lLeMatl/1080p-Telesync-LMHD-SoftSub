@@ -123,6 +123,18 @@ jobs:
         run: |
           cat PROBE-REPORT.md >> "$GITHUB_STEP_SUMMARY" || true
           cat probe-summary.txt >> "$GITHUB_STEP_SUMMARY" || true
+      - name: Publish probe report as issue
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if [ -f PROBE-REPORT.md ]; then
+            gh issue create --title "AV1 probe report (run ${{ github.run_id }})" --body-file PROBE-REPORT.md
+          else
+            echo "PROBE-REPORT.md missing; skipping issue"
+          fi
       - name: Upload probe report
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
