@@ -13,6 +13,7 @@ name: Compress to AV1 (ab-av1 + FFmpeg Video Editor Skill)
 # Pushes without a token (or after merging to main, workflow_dispatch)
 # do not encode anything. Pushes only trigger when this workflow or
 # scripts/av1-pipeline.sh changed.
+# Pipeline validated on a synthetic clip (mode=test, run 51685783277).
 
 on:
   push:
