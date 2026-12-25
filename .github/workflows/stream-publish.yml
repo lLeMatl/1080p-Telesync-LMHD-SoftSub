@@ -27,6 +27,11 @@ jobs:
         with:
           lfs: true
           fetch-depth: 1
+      - name: Install ffmpeg
+        run: |
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y ffmpeg
+          ffmpeg -hide_banner -encoders | grep -E " libx264 | aac "
       - name: Encode and publish stream release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
