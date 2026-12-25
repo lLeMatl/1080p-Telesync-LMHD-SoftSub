@@ -25,7 +25,7 @@ install_tools() {
   sudo apt-get update -qq
   sudo apt-get install -y -qq ffmpeg curl jq ca-certificates >/dev/null
   hash -r
-  pip3 install --break-system-packages -q numpy
+  pip3 install --break-system-packages -q numpy pysubs2
   rm -rf "$SKILL_DIR"
   git clone --depth 1 -q https://github.com/bryanwhl/ffmpeg-video-editor.git "$SKILL_DIR"
   chmod +x "$SKILL_DIR"/scripts/*.sh

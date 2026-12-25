@@ -340,6 +340,7 @@ def main():
     p.add_argument("film")
     p.add_argument("--sample-rate", type=int, required=True)
     p.add_argument("--channels", type=int, required=True)
+    p.add_argument("--fps", type=float, default=60.0)
     p.add_argument("--report", default="AVSYNC-REPORT.md")
     p.add_argument("--env-out", default="avsync.env")
     p.set_defaults(fn=cmd_avsync)
