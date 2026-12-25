@@ -1,0 +1,43 @@
+name: Upload final film to Google Drive
+
+on:
+  workflow_dispatch:
+    inputs:
+      upload_uri:
+        description: 'One-time resumable upload URI (from Drive connector)'
+        required: true
+        type: string
+      release_tag:
+        description: 'Release tag to upload from'
+        required: true
+        default: 'v9-final'
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  upload:
+    name: Upload final mkv to Drive
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download final release and join parts
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.release_tag }}
+        run: |
+          set -e
+          mkdir -p /tmp/fin && cd /tmp/fin
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir .
+          ls -lh
+          if ls *.part* >/dev/null 2>&1; then cat *.part* > final.mkv; else mv *.mkv final.mkv; fi
+          ls -lh final.mkv
+          stat -c%s final.mkv
+      - name: Upload to Drive (resumable, chunked)
+        env:
+          DRIVE_UPLOAD_URI: ${{ inputs.upload_uri }}
+        run: |
+          set -eo pipefail
+          python3 -u scripts/drive-upload.py /tmp/fin/final.mkv
