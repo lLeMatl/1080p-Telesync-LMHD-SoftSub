@@ -275,7 +275,6 @@ out += [
 ]
 if verr:
     out += ["## VMAF failure diagnostic (vmaf-C0.stderr tail)", "", "```", verr, "```", ""]
-]
 txt = "\n".join(out)
 open("SIZE-TEST-REPORT.md", "w", encoding="utf-8").write(txt)
 print(txt)
