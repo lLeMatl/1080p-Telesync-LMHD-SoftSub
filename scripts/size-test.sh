@@ -20,6 +20,7 @@ SEG_DUR="${SEG_DUR:-60}"
 GRAIN_PARAMS="film-grain=25:film-grain-denoise=1"
 VMAF_MODEL="${VMAF_MODEL:-$PWD/vmaf-repo/model/vmaf_v0.6.1.json}"
 FFMPEG_BIN="${FFMPEG_BIN:-ffmpeg}"
+VMAF_FFMPEG="${VMAF_FFMPEG:-$FFMPEG_BIN}"
 
 log() { echo "[size-test] $*"; }
 
@@ -28,20 +29,28 @@ install_tools() {
   sudo apt-get update -qq
   sudo apt-get install -y -qq ffmpeg curl jq ca-certificates git >/dev/null
   hash -r
-  if ffmpeg -hide_banner -h filter=libvmaf >/dev/null 2>&1; then
+  # NOTE: `ffmpeg -h filter=libvmaf` exits 0 even when the filter is missing,
+  # so detect by output text. Ubuntu's ffmpeg build has no libvmaf; use the
+  # static imageio-ffmpeg binary for VMAF only (encodes stay on apt ffmpeg).
+  local have_vmaf=0
+  if ffmpeg -hide_banner -h filter=libvmaf 2>&1 | grep -q "Calculate the VMAF"; then
+    have_vmaf=1
+  fi
+  if [ "$have_vmaf" -eq 1 ]; then
     echo "libvmaf available in apt ffmpeg"
-    echo "FFMPEG_BIN=ffmpeg" >> "${GITHUB_ENV:-/dev/null}"
+    echo "VMAF_FFMPEG=ffmpeg" >> "${GITHUB_ENV:-/dev/null}"
+    export VMAF_FFMPEG=ffmpeg
   else
-    log "libvmaf missing in apt ffmpeg, falling back to static ffmpeg (imageio-ffmpeg)"
+    log "libvmaf missing in apt ffmpeg; installing static ffmpeg for VMAF only"
     pip3 install --break-system-packages -q imageio-ffmpeg
     local ffbin
     ffbin=$(python3 -c "import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())")
-    echo "FFMPEG_BIN=$ffbin" >> "${GITHUB_ENV:-/dev/null}"
-    export FFMPEG_BIN="$ffbin"
+    echo "VMAF_FFMPEG=$ffbin" >> "${GITHUB_ENV:-/dev/null}"
+    export VMAF_FFMPEG="$ffbin"
   fi
-  echo "effective FFMPEG_BIN=${FFMPEG_BIN}"
-  "$FFMPEG_BIN" -hide_banner -version | head -1
-  "$FFMPEG_BIN" -hide_banner -h filter=libvmaf 2>&1 | head -2 || true
+  echo "effective FFMPEG_BIN=${FFMPEG_BIN} VMAF_FFMPEG=${VMAF_FFMPEG}"
+  ffmpeg -hide_banner -version | head -1
+  "$VMAF_FFMPEG" -hide_banner -h filter=libvmaf 2>&1 | head -2 || true
   rm -rf vmaf-repo
   git clone --depth 1 -q https://github.com/Netflix/vmaf.git vmaf-repo
   ls -lh "$VMAF_MODEL"
@@ -97,8 +106,23 @@ grain_probe() {
   cat grain-probe.txt
 }
 
+restore_candidates() {
+  local prev="${PREV_SIZE_RUN:-51791638646}"
+  log "restoring candidate clips from run $prev artifact (if available) ..."
+  gh run download "$prev" -n size-test -p "cand-C*.mkv" -D . || log "restore failed (will re-encode)"
+  ls -lh cand-C*.mkv 2>/dev/null || true
+}
+
 encode_one() {
   local name="$1" preset="$2" crf="$3" grain="$4"
+  local out="cand-${name}.mkv"
+  if [ -s "$out" ]; then
+    local rsize
+    rsize=$(stat -c%s "$out")
+    log "$name restored clip present ($rsize bytes) - skipping encode"
+    printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\n" "$name" "$preset" "$crf" "$grain" "$rsize" "0" "0" >> results.tsv
+    return 0
+  fi
   local params=()
   if [ "$grain" = "1" ]; then
     params=(-svtav1-params "$GRAIN_PARAMS")
@@ -129,7 +153,7 @@ vmaf_model_arg() {
   fi
   if [ -z "${VMAF_MODEL_ARG:-}" ]; then
     local help_out
-    help_out=$("$FFMPEG_BIN" -hide_banner -h filter=libvmaf 2>&1 || true)
+    help_out=$("$VMAF_FFMPEG" -hide_banner -h filter=libvmaf 2>&1 || true)
     if echo "$help_out" | grep -q "model_path"; then
       VMAF_MODEL_ARG="model_path=${VMAF_MODEL}"
     else
@@ -146,12 +170,12 @@ vmaf_probe() {
   local marg rc=0
   marg=$(vmaf_model_arg)
   echo "model arg: $marg" | tee -a vmaf-probe.txt
-  "$FFMPEG_BIN" -hide_banner -loglevel info -y \
+  "$VMAF_FFMPEG" -hide_banner -loglevel info -y \
     -f lavfi -i testsrc2=size=320x180:rate=30:duration=2 \
     -f lavfi -i testsrc2=size=320x180:rate=30:duration=2 \
     -filter_complex "[0:v][1:v]libvmaf=${marg}:log_path=vmaf-probe.json:log_fmt=json" \
     -f null - > vmaf-probe.log 2>&1 || rc=$?
-  echo "vmaf probe rc=$rc model=$VMAF_MODEL ffmpeg=$FFMPEG_BIN" | tee -a vmaf-probe.txt
+  echo "vmaf probe rc=$rc model=$VMAF_MODEL ffmpeg=$VMAF_FFMPEG" | tee -a vmaf-probe.txt
   if [ "$rc" -eq 0 ] && [ -f vmaf-probe.json ]; then
     echo "LIBVMAF_OK=yes" >> vmaf-probe.txt
   else
@@ -168,7 +192,7 @@ vmaf_one() {
   log "vmaf $name vs source segment ..."
   local lim=$((SEG_DUR + 5)) marg
   marg=$(vmaf_model_arg)
-  "$FFMPEG_BIN" -hide_banner -loglevel info -y \
+  "$VMAF_FFMPEG" -hide_banner -loglevel info -y \
     -t "$lim" -i "$enc" \
     -ss "$SEG_START" -t "$lim" -i source.mkv \
     -filter_complex "[0:v]format=yuv420p10le[a];[1:v]format=yuv420p10le[b];[a][b]libvmaf=${marg}:log_path=vmaf-${name}.json:log_fmt=json" \
@@ -260,9 +284,10 @@ for (name, preset, crf, grain, size, secs, kbps, vm, vmin, vhm) in rows:
     vs = f"{100.0*size/base:.1f}%" if base else "-"
     vms = f"{vm:.2f}" if vm else "-"
     vns = f"{vmin:.2f}" if vmin else "-"
+    secs_s = f"{secs}s" if secs > 0 else "restored"
     out.append(
         f"| {name} | {preset} | {crf} | {'yes' if grain=='1' else 'no'} | "
-        f"{size/1e6:.2f} | {kbps:.0f} | {vs} | {vms} | {vns} | {secs}s |")
+        f"{size/1e6:.2f} | {kbps:.0f} | {vs} | {vms} | {vns} | {secs_s} |")
 out += [
     "",
     "## Reading the table",
@@ -288,6 +313,7 @@ main() {
     download-source) shift; download_source "$@" ;;
     grain-probe) shift; grain_probe "$@" ;;
     vmaf-probe) shift; vmaf_probe "$@" ;;
+    restore-candidates) shift; restore_candidates "$@" ;;
     encode-one) shift; encode_one "$@" ;;
     vmaf-one) shift; vmaf_one "$@" ;;
     assemble-report) shift; assemble_report "$@" ;;

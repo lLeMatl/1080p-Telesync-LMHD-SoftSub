@@ -36,6 +36,7 @@ concurrency:
 env:
   SEG_START: "5580"
   SEG_DUR: "60"
+  PREV_SIZE_RUN: "51791638646"
 
 jobs:
   route:
@@ -83,6 +84,13 @@ jobs:
         if: ${{ !cancelled() }}
         continue-on-error: true
         run: bash scripts/size-test.sh vmaf-probe
+      - name: Restore candidate clips from previous run (if available)
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: bash scripts/size-test.sh restore-candidates
       - name: Encode C0 (preset4 CRF15 = current recipe)
         if: ${{ !cancelled() }}
         continue-on-error: true
