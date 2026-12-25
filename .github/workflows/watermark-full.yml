@@ -1,0 +1,90 @@
+name: Watermark full film
+
+# Downloads the full film from Google Drive, burns a tiny professional
+# semi-transparent watermark inside the film picture (letterbox-aware
+# via cropdetect, never on the black bars), re-encodes the video to
+# AV1 (SVT) while stream-copying audio and embedded Persian subtitles,
+# and publishes the result as a new GitHub Release. The Drive
+# original is never modified or re-uploaded.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  watermark:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - name: Install ffmpeg + fonts + gdown
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg fonts-dejavu-core
+          pip install -q gdown
+          ffmpeg -hide_banner -version | head -n 1
+          ffmpeg -hide_banner -encoders 2>/dev/null | grep -E "libsvtav1|libx264" | head -n 4
+          ffmpeg -hide_banner -filters 2>/dev/null | grep -i drawtext || echo "WARNING: drawtext filter not found"
+
+      - name: Download full film from Drive
+        run: |
+          mkdir -p /tmp/film
+          cd /tmp/film
+          gdown --id 1mFLeCdgzzSxtxDLLB7uC3Bls8-9-uIN4 -O film.mkv
+          ls -lh film.mkv
+          SIZE=$(stat -c%s film.mkv)
+          echo "downloaded bytes: $SIZE (expected 4070734355)"
+          ffprobe -v error -show_entries format=duration,size -of default=noprint_wrappers=1 film.mkv
+          ffprobe -v error -select_streams v:0 -show_entries stream=codec_name,width,height,avg_frame_rate -of default=noprint_wrappers=1 film.mkv
+
+      - name: Detect picture bounds (letterbox) + encode preset
+        run: |
+          cd /tmp/film
+          FONT=/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf
+          [ -f "$FONT" ] || FONT=$(find /usr/share/fonts -name 'DejaVuSans*.ttf' | head -n 1)
+          H=$(ffprobe -v error -select_streams v:0 -show_entries stream=height -of csv=p=0 film.mkv)
+          crop=$(ffmpeg -ss 480 -i film.mkv -vf "cropdetect=limit=24:round=2:reset=0" -frames:v 120 -f null - 2>&1 | grep -o 'crop=[0-9:]*' | tail -n 1 | cut -d= -f2)
+          echo "frameH=$H cropdetect=$crop"
+          if [ -n "$crop" ]; then
+            IFS=: read -r cw ch cx cy <<< "$crop"
+          else
+            cw=0; ch=$(( H * 74 / 100 )); cx=0; cy=$(( H * 13 / 100 ))
+          fi
+          fs=$(( ch * 24 / 1000 )); [ "$fs" -lt 11 ] && fs=11
+          mx=$(( cw * 12 / 1000 )); [ "$mx" -lt 12 ] && mx=12
+          my=$(( ch * 18 / 1000 )); [ "$my" -lt 10 ] && my=10
+          wx=$(( cx + mx )); wy=$(( cy + my ))
+          fps=$(ffprobe -v error -select_streams v:0 -show_entries stream=avg_frame_rate -of csv=p=0 film.mkv)
+          fpsv=$(awk -F/ '{ if ($2) print $1/$2; else print $1 }' <<< "$fps")
+          PRESET=8
+          awk "BEGIN{exit !($fpsv>32)}" && PRESET=10
+          echo "picture=${cw}x${ch}@${cx},${cy} fontsize=$fs at ${wx},${wy} fps=$fpsv preset=$PRESET"
+          {
+            echo "FONT=$FONT"
+            echo "WX=$wx"
+            echo "WY=$wy"
+            echo "FS=$fs"
+            echo "PRESET=$PRESET"
+          } > env.txt
+          cat env.txt
+
+      - name: Watermark + AV1 encode (audio/subs copied)
+        run: |
+          cd /tmp/film
+          source env.txt
+          ffmpeg -y -i film.mkv \
+            -filter_complex "[0:v]drawtext=fontfile=$FONT:text='Marvel Verse':fontsize=$FS:fontcolor=white@0.5:shadowcolor=black@0.4:shadowx=1:shadowy=1:x=$WX:y=$WY[v]" \
+            -map "[v]" -map 0:a? -map 0:s? \
+            -c:v libsvtav1 -preset $PRESET -crf 36 -c:a copy -c:s copy \
+            "Avengers.Doomsday.2026.1080p.AV1.MarvelVerse.Watermarked.mkv"
+          ls -lh
+
+      - name: Publish release v8-watermarked
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release delete v8-watermarked --yes --cleanup-tag --repo "$GITHUB_REPOSITORY" || true
+          gh release create v8-watermarked --repo "$GITHUB_REPOSITORY" \
+            --title "v8 Watermarked - full film (tiny professional mark)" \
+            --notes "Full film with a very small semi-transparent Marvel Verse watermark inside the picture (letterbox-aware, never on black bars). Video re-encoded to AV1; audio and embedded Persian subtitles copied unchanged. Original Drive file untouched." \
+            "/tmp/film/Avengers.Doomsday.2026.1080p.AV1.MarvelVerse.Watermarked.mkv"
