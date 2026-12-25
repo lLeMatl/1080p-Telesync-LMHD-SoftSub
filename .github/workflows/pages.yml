@@ -4,9 +4,9 @@ on:
   push:
     branches:
       - main
-      - "arena/**"
     paths:
       - "index.html"
+      - "assets/**"
       - ".github/workflows/pages.yml"
   workflow_dispatch:
 
@@ -30,6 +30,12 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+      - name: Prepare lightweight site
+        run: |
+          mkdir -p _site/assets
+          cp index.html _site/
+          cp assets/hero.webp assets/hero-mobile.webp _site/assets/
+          find _site -type f -exec ls -lh {} +
       - name: Setup Pages
         uses: actions/configure-pages@v5
         with:
@@ -37,7 +43,7 @@ jobs:
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v3
         with:
-          path: "."
+          path: "_site"
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
