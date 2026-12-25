@@ -239,6 +239,8 @@ out = [
 open("AVQ-REPORT.md", "w", encoding="utf-8").write("\n".join(out))
 with open("avq.env", "w") as f:
     f.write(f"STREAM_START_DIFF_MS={start_diff_ms:.1f}\n")
+    if old_start_diff_ms is not None:
+        f.write(f"OLD_STREAM_START_DIFF_MS={old_start_diff_ms:.1f}\n")
     for p in ("packets.env", "avsync.env", "audiolag.env"):
         try:
             f.write(open(p).read())
