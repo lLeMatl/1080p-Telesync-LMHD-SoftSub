@@ -1,0 +1,148 @@
+name: Size-reduction test (smaller encode at equal quality)
+
+# Launched by a token in the HEAD commit message:
+#   [size:test] : encode a hard 60 s segment from the original HEVC source
+#                 with several candidate settings (preset 3, CRF 15-18,
+#                 film-grain synthesis) vs the current master recipe
+#                 (preset 4 / CRF 15), measure size + VMAF, publish report
+#                 as a GitHub issue. Changes nothing in the releases.
+
+on:
+  push:
+    branches:
+      - main
+      - "arena/**"
+    paths:
+      - ".github/workflows/size-test.yml"
+      - "scripts/size-test.sh"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Pipeline mode"
+        required: true
+        default: "test"
+        type: choice
+        options:
+          - test
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: size-test-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  SEG_START: "5580"
+  SEG_DUR: "60"
+  PREV_SIZE_RUN: "51791638646"
+
+jobs:
+  route:
+    name: Determine mode
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      mode: ${{ steps.mode.outputs.mode }}
+    steps:
+      - name: Mode from dispatch input or commit-message token
+        id: mode
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_MODE: ${{ inputs.mode }}
+          HEAD_COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
+        run: |
+          mode="none"
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ -n "$INPUT_MODE" ]; then
+            mode="$INPUT_MODE"
+          else
+            case "$HEAD_COMMIT_MESSAGE" in
+              *"[size:test]"*) mode="test" ;;
+            esac
+          fi
+          echo "mode=$mode" >> "$GITHUB_OUTPUT"
+          echo "Size test mode: $mode (segment ${SEG_START}s +${SEG_DUR}s)" >> "$GITHUB_STEP_SUMMARY"
+
+  test:
+    name: Encode candidates and measure VMAF
+    needs: route
+    if: ${{ needs.route.outputs.mode == 'test' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install tools
+        run: bash scripts/size-test.sh install-tools
+      - name: Download original HEVC source
+        run: bash scripts/size-test.sh download-source
+      - name: Probe film grain params
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: bash scripts/size-test.sh grain-probe
+      - name: Probe libvmaf filter + model
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: bash scripts/size-test.sh vmaf-probe
+      - name: Restore candidate clips from previous run (if available)
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: bash scripts/size-test.sh restore-candidates
+      - name: Encode C0 (preset4 CRF15 = current recipe)
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: bash scripts/size-test.sh encode-one C0 4 15 0
+      - name: Encode C2 (preset3 CRF15 + grain)
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: bash scripts/size-test.sh encode-one C2 3 15 1
+      - name: Encode C3 (preset3 CRF18 + grain)
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: bash scripts/size-test.sh encode-one C3 3 18 1
+      - name: VMAF C0
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: bash scripts/size-test.sh vmaf-one C0
+      - name: VMAF C2
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: bash scripts/size-test.sh vmaf-one C2
+      - name: VMAF C3
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: bash scripts/size-test.sh vmaf-one C3
+      - name: Assemble report
+        if: ${{ !cancelled() }}
+        run: bash scripts/size-test.sh assemble-report
+      - name: Publish report as issue
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if [ -f SIZE-TEST-REPORT.md ]; then
+            gh issue create --title "Size-reduction test (run ${{ github.run_id }})" --body-file SIZE-TEST-REPORT.md
+          fi
+      - name: Summary
+        if: ${{ !cancelled() }}
+        run: cat SIZE-TEST-REPORT.md >> "$GITHUB_STEP_SUMMARY" || true
+      - name: Upload artifacts
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: size-test
+          path: |
+            SIZE-TEST-REPORT.md
+            results.tsv
+            grain-probe.txt
+            vmaf-probe.txt
+            vmaf-C*.json
+            vmaf-C*.stderr
+            cand-C*.mkv
+          if-no-files-found: warn
+          retention-days: 7

@@ -1,0 +1,221 @@
+name: AV quality control + sync fix
+
+# Launched by a token in the HEAD commit message:
+#   [avq:analyze] : measure frame timing/cadence and audio-vs-video sync
+#                   of the current (audio-enhanced) film; publish report
+#                   as a GitHub issue. Changes nothing.
+#   [avq:apply]   : lossless remux shifting audio timestamps by
+#                   AV_AUDIO_SHIFT_MS (set from the analysis), verify
+#                   stream payloads unchanged, publish new release.
+
+on:
+  push:
+    branches:
+      - main
+      - "arena/**"
+    paths:
+      - ".github/workflows/avq-fix.yml"
+      - "scripts/avq-fix.sh"
+      - "scripts/avq_analyze.py"
+      - "scripts/subtitle_analyze.py"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Pipeline mode"
+        required: true
+        default: "analyze"
+        type: choice
+        options:
+          - analyze
+          - apply
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: avq-fix-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  # Audio timestamp shift in ms (positive = delay audio, negative = advance).
+  # Set by the agent from the analysis measurements before [avq:apply].
+  AV_AUDIO_SHIFT_MS: "0"
+  FILM_NAME: "Avengers.Doomsday.2026.1080p.WEB-DL.LMHD.SoftSub.MarvelVerse.AV1.mkv"
+
+jobs:
+  route:
+    name: Determine mode
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      mode: ${{ steps.mode.outputs.mode }}
+    steps:
+      - name: Mode from dispatch input or commit-message token
+        id: mode
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_MODE: ${{ inputs.mode }}
+          HEAD_COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
+        run: |
+          mode="none"
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ -n "$INPUT_MODE" ]; then
+            mode="$INPUT_MODE"
+          else
+            case "$HEAD_COMMIT_MESSAGE" in
+              *"[avq:analyze]"*) mode="analyze" ;;
+              *"[avq:apply]"*) mode="apply" ;;
+            esac
+          fi
+          echo "mode=$mode" >> "$GITHUB_OUTPUT"
+          echo "AVQC mode: $mode (audio shift ${AV_AUDIO_SHIFT_MS} ms)" >> "$GITHUB_STEP_SUMMARY"
+
+  analyze:
+    name: Measure frame lag/cadence and AV sync
+    needs: route
+    if: ${{ needs.route.outputs.mode == 'analyze' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install tools
+        run: bash scripts/avq-fix.sh install-tools
+      - name: Download current film (audio-enhanced release)
+        run: bash scripts/avq-fix.sh download-current
+      - name: Probe current film (skill)
+        run: bash scripts/avq-fix.sh probe-current
+      - name: Frame timing from packet PTS
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: bash scripts/avq-fix.sh packets
+      - name: Extract current audio
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: bash scripts/avq-fix.sh extract-audio-cur
+      - name: Cadence clips (mpdecimate + vfrdet)
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: bash scripts/avq-fix.sh cadence
+      - name: AV sync lag (flash/onset correlation)
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: bash scripts/avq-fix.sh avsync
+      - name: Download old film (subtitle-fixed release, pre-loudnorm audio)
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: bash scripts/avq-fix.sh download-old
+      - name: Probe old film (stream start offsets)
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: bash scripts/avq-fix.sh probe-old
+      - name: Extract old audio (deletes both films)
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: bash scripts/avq-fix.sh extract-audio-old
+      - name: Old-vs-new audio lag
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: bash scripts/avq-fix.sh audiolag
+      - name: Assemble analysis report
+        if: ${{ !cancelled() }}
+        run: bash scripts/avq-fix.sh assemble-analyze
+      - name: Publish analysis as issue
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if [ -f AVQ-REPORT.md ]; then
+            gh issue create --title "AV quality analysis (run ${{ github.run_id }})" --body-file AVQ-REPORT.md
+          fi
+      - name: Summary
+        if: ${{ !cancelled() }}
+        run: |
+          cat AVQ-REPORT.md >> "$GITHUB_STEP_SUMMARY" || true
+          cat avq.env >> "$GITHUB_STEP_SUMMARY" || true
+      - name: Upload analysis artifacts
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: avq-analysis
+          path: |
+            AVQ-REPORT.md
+            avq.env
+            PACKETS-REPORT.md
+            packets.env
+            AVSYNC-REPORT.md
+            avsync.env
+            AUDIOLAG-REPORT.md
+            audiolag.env
+            cadence.txt
+            cadence-raw.txt
+            cur-probe-summary.txt
+          if-no-files-found: warn
+          retention-days: 7
+
+  apply:
+    name: Correct AV sync (lossless remux) and publish
+    needs: route
+    if: ${{ needs.route.outputs.mode == 'apply' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install tools
+        run: bash scripts/avq-fix.sh install-tools
+      - name: Download current film (audio-enhanced release)
+        run: bash scripts/avq-fix.sh download-current
+      - name: Probe current film (skill)
+        run: bash scripts/avq-fix.sh probe-current
+      - name: Frame timing from packet PTS
+        run: bash scripts/avq-fix.sh packets
+      - name: Extract current audio and measure AV sync
+        run: |
+          bash scripts/avq-fix.sh extract-audio-cur
+          bash scripts/avq-fix.sh avsync
+      - name: Lossless remux with audio timestamp shift
+        run: bash scripts/avq-fix.sh apply
+      - name: Verify fixed film (offsets, payload hashes, decode)
+        run: bash scripts/avq-fix.sh verify-final
+      - name: Assemble report
+        if: ${{ !cancelled() }}
+        run: bash scripts/avq-fix.sh assemble-report
+      - name: Upload backup artifact (before publish, for safety)
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: AV1-film-avsync-fixed-backup
+          path: |
+            *AV1.mkv
+            AVQ-FIX-REPORT.md
+          if-no-files-found: warn
+          retention-days: 7
+          compression-level: 0
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: bash scripts/avq-fix.sh publish "avsyncfix-${{ github.run_id }}"
+      - name: Summary
+        if: ${{ !cancelled() }}
+        run: |
+          {
+            echo "## AV sync fix result"
+            echo ""
+            cat AVQ-FIX-REPORT.md
+            echo ""
+            echo "Release:"
+            cat release-url.txt 2>/dev/null || echo "(no release published)"
+          } >> "$GITHUB_STEP_SUMMARY" || true
+      - name: Publish diagnostic issue (full report)
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if [ -f AVQ-FIX-REPORT.md ]; then
+            gh issue create --title "AV sync fix report (run ${{ github.run_id }})" --body-file AVQ-FIX-REPORT.md
+          fi

@@ -1,0 +1,233 @@
+name: Subtitle sync + clean (AV1 film)
+
+# Launched by a token in the HEAD commit message:
+#   [subs:analyze] : download the AV1 film on the runner, extract its
+#                    subtitle + audio, inspect cues/credits and measure the
+#                    sync offset (and drift) by envelope correlation.
+#                    Publishes the analysis as a GitHub issue. Changes nothing.
+#   [subs:apply]   : apply SUB_SHIFT_MS / SUB_SCALE below (set by the agent
+#                    after reviewing the analysis), strip credit/channel
+#                    lines, remux (video/audio copied), verify, and publish
+#                    a new release with the fixed film + standalone .srt.
+
+on:
+  push:
+    branches:
+      - main
+      - "arena/**"
+    paths:
+      - ".github/workflows/subtitle-sync.yml"
+      - "scripts/subtitle-sync.sh"
+      - "scripts/subtitle_analyze.py"
+      - "scripts/subtitle_asr.py"
+      - "scripts/subtitle_apply.py"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Pipeline mode"
+        required: true
+        default: "analyze"
+        type: choice
+        options:
+          - analyze
+          - apply
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: subtitle-sync-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  # Retiming measured by ASR (run 51753685371, Issue #6), refined by the
+  # verification residuals of run 51755945446 (Issue #7): composed model
+  # offset(t) = -0.001067*t + 1.192s  =>  scale 1.001067, shift -1192 ms.
+  # (Onset-flux envelope independently measured slope -0.001058.)
+  SUB_SHIFT_MS: "-1192"
+  SUB_SCALE: "1.001067"
+  FILM_NAME: "Avengers.Doomsday.2026.1080p.WEB-DL.LMHD.SoftSub.MarvelVerse.AV1.mkv"
+
+jobs:
+  route:
+    name: Determine mode
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      mode: ${{ steps.mode.outputs.mode }}
+    steps:
+      - name: Mode from dispatch input or commit-message token
+        id: mode
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_MODE: ${{ inputs.mode }}
+          HEAD_COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
+        run: |
+          mode="none"
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ -n "$INPUT_MODE" ]; then
+            mode="$INPUT_MODE"
+          else
+            case "$HEAD_COMMIT_MESSAGE" in
+              *"[subs:analyze]"*) mode="analyze" ;;
+              *"[subs:apply]"*) mode="apply" ;;
+            esac
+          fi
+          echo "mode=$mode" >> "$GITHUB_OUTPUT"
+          echo "Subtitle pipeline mode: $mode (shift=${SUB_SHIFT_MS}ms scale=${SUB_SCALE})" >> "$GITHUB_STEP_SUMMARY"
+
+  analyze:
+    name: Analyse subtitle sync + credits
+    needs: route
+    if: ${{ needs.route.outputs.mode == 'analyze' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install tools
+        run: bash scripts/subtitle-sync.sh install-tools
+      - name: Download AV1 film (3 release parts) and verify SHA256
+        run: bash scripts/subtitle-sync.sh download-film
+      - name: Probe film (skill) and extract subtitle + audio
+        run: bash scripts/subtitle-sync.sh extract
+      - name: Inspect cues and credit-removal candidates (dry run)
+        run: bash scripts/subtitle-sync.sh inspect
+      - name: Measure sync offset / drift (envelope correlation)
+        run: bash scripts/subtitle-sync.sh analyze
+      - name: ASR sync measurement (Whisper, sampled windows)
+        run: bash scripts/subtitle-sync.sh asr
+      - name: Assemble analysis report
+        if: ${{ !cancelled() }}
+        run: |
+          {
+            echo "# Subtitle analysis (run ${{ github.run_id }})"
+            echo ""
+            cat INSPECT-CUES.md 2>/dev/null || echo "(INSPECT-CUES.md missing)"
+            echo ""
+            cat INSPECT-CREDITS.md 2>/dev/null || echo "(INSPECT-CREDITS.md missing)"
+            echo ""
+            cat SYNC-REPORT.md 2>/dev/null || echo "(SYNC-REPORT.md missing - analyzer failed, see log below)"
+            echo ""
+            echo '## sync.env'
+            echo '```'
+            cat sync.env 2>/dev/null || echo "(sync.env missing)"
+            echo '```'
+            echo ""
+            echo '## Analyzer log (stdout/stderr)'
+            echo '```'
+            cat analyze.log 2>/dev/null || echo "(analyze.log missing)"
+            echo '```'
+            echo ""
+            cat ASR-REPORT.md 2>/dev/null || echo "(ASR-REPORT.md missing - ASR step failed?)"
+            echo ""
+            echo '## asr.env'
+            echo '```'
+            cat asr.env 2>/dev/null || echo "(asr.env missing)"
+            echo '```'
+          } > ANALYSIS-REPORT.md || true
+          cat ANALYSIS-REPORT.md || true
+      - name: Publish analysis as issue
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if [ -f ANALYSIS-REPORT.md ]; then
+            gh issue create --title "Subtitle sync analysis (run ${{ github.run_id }})" --body-file ANALYSIS-REPORT.md
+          fi
+      - name: Summary
+        if: ${{ !cancelled() }}
+        run: |
+          cat ANALYSIS-REPORT.md >> "$GITHUB_STEP_SUMMARY" || true
+          cat sync.env >> "$GITHUB_STEP_SUMMARY" || true
+      - name: Upload analysis artifacts
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: subtitle-analysis
+          path: |
+            subs-original.srt
+            ANALYSIS-REPORT.md
+            INSPECT-CUES.md
+            INSPECT-CREDITS.md
+            SYNC-REPORT.md
+            sync.env
+            analyze.log
+            ASR-REPORT.md
+            asr.env
+            film-probe-summary.txt
+          if-no-files-found: warn
+          retention-days: 7
+
+  apply:
+    name: Clean, retime, remux and publish
+    needs: route
+    if: ${{ needs.route.outputs.mode == 'apply' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install tools
+        run: bash scripts/subtitle-sync.sh install-tools
+      - name: Download AV1 film (3 release parts) and verify SHA256
+        run: bash scripts/subtitle-sync.sh download-film
+      - name: Probe film (skill) and extract subtitle + audio
+        run: bash scripts/subtitle-sync.sh extract
+      - name: Re-measure sync (for the release report)
+        run: bash scripts/subtitle-sync.sh analyze
+      - name: ASR sync measurement (original subtitle)
+        run: bash scripts/subtitle-sync.sh asr
+      - name: Clean credits and apply measured retiming
+        run: bash scripts/subtitle-sync.sh apply
+      - name: Verify cleaned subtitle sync by ASR (must be ~0)
+        run: bash scripts/subtitle-sync.sh verify-asr
+      - name: Verify cleaned subtitle sync (residual must be ~0)
+        run: bash scripts/subtitle-sync.sh verify-sync
+      - name: Remux film with cleaned subtitle (stream copy)
+        run: bash scripts/subtitle-sync.sh remux
+      - name: Verify final film (probe, subtitle round-trip, decode)
+        run: bash scripts/subtitle-sync.sh verify-final
+      - name: Assemble report
+        if: ${{ !cancelled() }}
+        run: bash scripts/subtitle-sync.sh assemble-report
+      - name: Upload backup artifact (before publish, for safety)
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: AV1-film-cleaned-subtitles-backup
+          path: |
+            *AV1.mkv
+            *.fa.srt
+            subs-fixed.srt
+            REPORT.md
+          if-no-files-found: warn
+          retention-days: 7
+          compression-level: 0
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: bash scripts/subtitle-sync.sh publish "av1-subsfix-${{ github.run_id }}"
+      - name: Summary
+        if: ${{ !cancelled() }}
+        run: |
+          {
+            echo "## Subtitle fix result"
+            echo ""
+            cat REPORT.md
+            echo ""
+            echo "Release:"
+            cat release-url.txt 2>/dev/null || echo "(no release published)"
+          } >> "$GITHUB_STEP_SUMMARY" || true
+      - name: Publish diagnostic issue (full report)
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if [ -f REPORT.md ]; then
+            gh issue create --title "Subtitle fix report (run ${{ github.run_id }})" --body-file REPORT.md
+          fi
