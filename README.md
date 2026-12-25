@@ -1,6 +1,36 @@
 # 1080p-Telesync-LMHD-SoftSub
 
-## AV1 version with precisely re-synced + cleaned subtitle (Latest)
+## AV1 version with synced subtitle + enhanced audio (Latest)
+
+Same film as below with the subtitle additionally **loudness-normalized and
+re-encoded** (video and subtitle streams copied untouched — subtitle stream
+hash verified identical). The source track is a clean studio AAC stereo mix
+(no hiss, rumble, clipping or DC measured), but it was mastered ~30 dB below
+standard loudness. Measured before → after:
+
+| | Before | After |
+|---|---|---|
+| Integrated loudness | −44.07 LUFS | **−14.02 LUFS** (streaming standard) |
+| True peak | −28.66 dBTP | −1.32 dBTP (ceiling −1.5 applied) |
+| Loudness range (dynamics) | 4.40 LU | 4.40 LU (preserved) |
+| Codec | AAC LC stereo 48 kHz | AAC LC stereo 48 kHz @ 320 kbit/s |
+
+Processing: two-pass `loudnorm` to −14 LUFS / TP −1.5 dBTP (dynamic mode —
+linear headroom was ~2.9 dB short), sample rate and channel layout preserved.
+No denoising/high-pass was applied because the measurements showed none was
+needed (quiet-passage HF −96 dBFS, sub-bass −77 dBFS, 0 clipped samples) —
+removing "noise" that isn't there would only dull music and SFX. Full
+measurements in the release's `AUDIO-FIX-REPORT.md`.
+
+Pipeline: `.github/workflows/audio-fix.yml` + `scripts/audio-fix.sh`,
+`scripts/audio_analyze.py`.
+
+- Release: https://github.com/lLeMatl/1080p-Telesync-LMHD-SoftSub/releases/tag/av1-audiofix-51760797436
+- Run: https://github.com/lLeMatl/1080p-Telesync-LMHD-SoftSub/actions/runs/51760797436
+- Assets: film in 3 parts + `sha256.txt` / `sha256-parts.txt` +
+  `AUDIO-FIX-REPORT.md` (the cleaned .srt is in the subtitle-fix release below).
+
+## AV1 version with precisely re-synced + cleaned subtitle
 
 Same AV1 film as below, but the Persian subtitle was **measured against the
 actual audio (Whisper ASR speech timing + speech-band envelope correlation)**
