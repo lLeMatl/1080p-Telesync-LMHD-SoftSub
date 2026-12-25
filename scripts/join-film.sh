@@ -1,20 +1,21 @@
 #!/usr/bin/env bash
-# Join the three LFS film parts into one complete MKV (single download),
-# extract the embedded Persian subtitle as same-origin SRT/WebVTT assets,
-# and push both back to the branch.
+# Extract the embedded (final, synced) Persian subtitle from the V7 film
+# parts as same-origin SRT/WebVTT assets and push them to the branch,
+# so the sample player's live subtitle overlay works reliably.
 set -euo pipefail
 
 FILM="Avengers.Doomsday.2026.1080p.WEB-DL.LMHD.SoftSub.MarvelVerse.AV1.mkv"
 WORK="work"
+SRC="$WORK/source.mkv"
 SUBDIR="assets/subtitles"
 SRT_FILE="$SUBDIR/Avengers.Doomsday.2026.Farsi.srt"
 VTT_FILE="$SUBDIR/Avengers.Doomsday.2026.Farsi.vtt"
 
 export GH_TOKEN="${GH_TOKEN:-${GITHUB_TOKEN:-}}"
 STEP="init"
-trap 'code=$?; echo "::error title=Join film failed::step=${STEP} exit=${code}"; exit "$code"' ERR
+trap 'code=$?; echo "::error title=Subtitle extract failed::step=${STEP} exit=${code}"; exit "$code"' ERR
 
-mkdir -p "$WORK" "$SUBDIR"
+mkdir -p "$WORK" "$SUBDIR" "$(dirname "$WORK/push.log")"
 
 parts=("$FILM.part000" "$FILM.part001" "$FILM.part002")
 expected_sizes=(1887436800 1887436800 295860755)
@@ -31,29 +32,26 @@ for i in 0 1 2; do
   echo "$f  $size bytes OK"
 done
 
-STEP="join parts"
-cat "${parts[@]}" > "$FILM"
+STEP="assemble and verify source"
+cat "${parts[@]}" > "$SRC"
 rm -f "${parts[@]}"
-ls -lh "$FILM"
-
-STEP="verify joined hash"
-actual_sha="$(sha256sum "$FILM" | awk '{print $1}')"
+actual_sha="$(sha256sum "$SRC" | awk '{print $1}')"
 gh release download v7 --pattern sha256.txt --dir "$WORK/expected"
 expected_sha="$(awk 'NR==1{print $1}' "$WORK/expected/sha256.txt")"
-echo "joined sha256=$actual_sha expected=$expected_sha"
+echo "source sha256=$actual_sha expected=$expected_sha"
 if [ -z "$expected_sha" ] || [ "$actual_sha" != "$expected_sha" ]; then
-  echo "::error title=Joined SHA256 mismatch::actual=${actual_sha} expected=${expected_sha}"
+  echo "::error title=Source SHA256 mismatch::actual=${actual_sha} expected=${expected_sha}"
   exit 1
 fi
 
 STEP="extract subtitles"
-SUB_COUNT="$(ffprobe -v error -select_streams s -show_entries stream=index -of csv=p=0 "$FILM" 2>/dev/null | grep -c . || true)"
+SUB_COUNT="$(ffprobe -v error -select_streams s -show_entries stream=index -of csv=p=0 "$SRC" 2>/dev/null | grep -c . || true)"
 if [ -z "${SUB_COUNT:-}" ] || [ "$SUB_COUNT" -le 0 ]; then
-  echo "::error title=No subtitle stream::Joined film has no subtitle stream to extract."
+  echo "::error title=No subtitle stream::Film has no subtitle stream to extract."
   exit 1
 fi
-ffmpeg -hide_banner -y -i "$FILM" -map 0:s:0 -c:s srt "$SRT_FILE"
-ffmpeg -hide_banner -y -i "$FILM" -map 0:s:0 -c:s webvtt "$VTT_FILE"
+ffmpeg -hide_banner -y -i "$SRC" -map 0:s:0 -c:s srt "$SRT_FILE"
+ffmpeg -hide_banner -y -i "$SRC" -map 0:s:0 -c:s webvtt "$VTT_FILE"
 test -s "$SRT_FILE"
 test -s "$VTT_FILE"
 cue_count="$(grep -c -- '-->' "$VTT_FILE" || true)"
@@ -63,29 +61,14 @@ if [ "${cue_count:-0}" -le 0 ]; then
   exit 1
 fi
 ls -lh "$SRT_FILE" "$VTT_FILE"
+head -n 12 "$VTT_FILE" || true
 
-STEP="track joined film with Git LFS"
-printf '*.mkv filter=lfs diff=lfs merge=lfs -text\n' > .gitattributes
-git lfs install --local
+STEP="commit subtitle assets"
 git config user.name "github-actions[bot]"
 git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-
-STEP="stage and commit"
-git add .gitattributes
-git add "$FILM" "$SUBDIR"
-git add -A -- "${parts[@]}"
+git add "$SUBDIR"
 git status --short
-git commit -q -m "Join film parts into single MKV and add Persian subtitle assets"
-
-STEP="push LFS objects"
-echo "LFS objects to upload:"
-git lfs ls-files || true
-if ! git lfs push origin HEAD > "$WORK/lfs-push.log" 2>&1; then
-  echo "::error title=LFS push failed::$(tail -n 5 "$WORK/lfs-push.log" 2>/dev/null | tr '\n' ' ' | cut -c1-800)"
-  cat "$WORK/lfs-push.log" >&2 || true
-  exit 1
-fi
-cat "$WORK/lfs-push.log" || true
+git commit -q -m "Add Persian subtitle assets for live sample subtitles"
 
 STEP="push to branch"
 if ! git push origin "HEAD:${GITHUB_REF_NAME}" > "$WORK/git-push.log" 2>&1; then
@@ -94,4 +77,4 @@ if ! git push origin "HEAD:${GITHUB_REF_NAME}" > "$WORK/git-push.log" 2>&1; then
   exit 1
 fi
 cat "$WORK/git-push.log" || true
-echo "Pushed joined film + subtitle assets to ${GITHUB_REF_NAME}"
+echo "Pushed subtitle assets to ${GITHUB_REF_NAME}"
