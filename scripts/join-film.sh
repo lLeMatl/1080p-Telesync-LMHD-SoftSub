@@ -80,7 +80,7 @@ git commit -q -m "Join film parts into single MKV and add Persian subtitle asset
 STEP="push LFS objects"
 echo "LFS objects to upload:"
 git lfs ls-files || true
-if ! git lfs push origin "HEAD:${GITHUB_REF_NAME}" > "$WORK/lfs-push.log" 2>&1; then
+if ! git lfs push origin HEAD > "$WORK/lfs-push.log" 2>&1; then
   echo "::error title=LFS push failed::$(tail -n 5 "$WORK/lfs-push.log" 2>/dev/null | tr '\n' ' ' | cut -c1-800)"
   cat "$WORK/lfs-push.log" >&2 || true
   exit 1
