@@ -19,12 +19,12 @@ install_tools() {
   sudo apt-get install -y -qq ffmpeg curl jq ca-certificates >/dev/null
   hash -r
   if ! ffmpeg -hide_banner -encoders 2>/dev/null | grep -q copy; then :; fi
-  pip3 install --break-system-packages -q pysubs2 numpy
+  pip3 install --break-system-packages -q pysubs2 numpy faster-whisper
   rm -rf "$SKILL_DIR"
   git clone --depth 1 -q https://github.com/bryanwhl/ffmpeg-video-editor.git "$SKILL_DIR"
   chmod +x "$SKILL_DIR"/scripts/*.sh
   ffmpeg -version | head -1
-  python3 -c "import pysubs2, numpy; print('pysubs2', pysubs2.__version__, '| numpy', numpy.__version__)"
+  python3 -c "import pysubs2, numpy, faster_whisper; print('pysubs2', pysubs2.__version__, '| numpy', numpy.__version__, '| faster-whisper OK')"
   df -h . | tail -1
 }
 
@@ -61,6 +61,9 @@ extract() {
   log "extracting mono 8 kHz audio for sync analysis -> audio.raw"
   ffmpeg -hide_banner -loglevel warning -y -i film-in.mkv -map 0:a:0 -ac 1 -ar 8000 -f s16le audio.raw
   ls -lh audio.raw
+  log "extracting mono 16 kHz audio for ASR -> audio16.raw"
+  ffmpeg -hide_banner -loglevel warning -y -i film-in.mkv -map 0:a:0 -ac 1 -ar 16000 -f s16le audio16.raw
+  ls -lh audio16.raw
 }
 
 inspect() {
@@ -89,6 +92,35 @@ analyze() {
   cat sync.env 2>/dev/null || true
 }
 
+asr() {
+  local srt="${1:-subs-original.srt}"
+  local report="${2:-ASR-REPORT.md}"
+  local envout="${3:-asr.env}"
+  log "running ASR (Whisper) sync measurement on $srt ..."
+  python3 scripts/subtitle_asr.py "$srt" audio16.raw \
+    --report "$report" --env-out "$envout" 2>&1 | tee "${envout%.env}.log"
+  cat "$envout"
+}
+
+verify_asr() {
+  log "verifying cleaned subtitle sync by ASR (must be ~0) ..."
+  python3 scripts/subtitle_asr.py subs-fixed.srt audio16.raw \
+    --report ASR-VERIFY-REPORT.md --env-out asr-verify.env 2>&1 | tee asr-verify.log
+  cat asr-verify.env
+  python3 - <<'PY'
+import sys
+env = dict(l.split('=', 1) for l in open('asr-verify.env') if '=' in l)
+med = int(float(env.get('MEDIAN_OFFSET_MS', '9999')))
+drift = int(float(env.get('TOTAL_DRIFT_MS', '9999')))
+print(f"ASR verify: median offset {med} ms, total drift {drift} ms")
+if abs(med) > 150 or abs(drift) > 300:
+    print("ERROR: ASR verification failed (residual offset/drift too large); "
+          "refusing to publish", file=sys.stderr)
+    sys.exit(1)
+print("ASR verification passed")
+PY
+}
+
 apply_clean() {
   local shift_ms="${SUB_SHIFT_MS:-0}"
   local scale="${SUB_SCALE:-1.0}"
@@ -104,8 +136,8 @@ verify_sync() {
     --report SYNC-VERIFY-REPORT.md --env-out sync-verify.env 2>&1 | tee sync-verify.log
   cat sync-verify.env
   local resid
-  resid=$(grep '^GLOBAL_OFFSET_MS=' sync-verify.env | cut -d= -f2)
-  log "residual global offset after correction: ${resid} ms"
+  resid=$(grep '^MEDIAN_OFFSET_MS=' sync-verify.env | cut -d= -f2)
+  log "residual median window offset after correction: ${resid} ms"
   # python check for sign-safe comparison
   python3 - "$resid" <<'PY'
 import sys
@@ -150,7 +182,7 @@ PY
     -map 0:v:0 -map 0:a -map 1:s:0 \
     -c:v copy -c:a copy -c:s srt "${meta_args[@]}" \
     -cues_to_front yes "$FILM_NAME"
-  rm -f film-in.mkv audio.raw
+  rm -f film-in.mkv audio.raw audio16.raw
   ls -lh "$FILM_NAME"
 }
 
@@ -219,6 +251,14 @@ assemble_report() {
     echo "## Sync verification (cleaned subtitle, must be ~0)"
     echo ""
     cat SYNC-VERIFY-REPORT.md 2>/dev/null || echo "(sync verification missing)"
+    echo ""
+    echo "## ASR measurement (original subtitle)"
+    echo ""
+    cat ASR-REPORT.md 2>/dev/null || echo "(ASR report missing)"
+    echo ""
+    echo "## ASR verification (cleaned subtitle, must be ~0)"
+    echo ""
+    cat ASR-VERIFY-REPORT.md 2>/dev/null || echo "(ASR verification missing)"
   } > REPORT.md
   cat REPORT.md
 }
@@ -285,13 +325,15 @@ main() {
     extract) shift; extract "$@" ;;
     inspect) shift; inspect "$@" ;;
     analyze) shift; analyze "$@" ;;
+    asr) shift; asr "$@" ;;
+    verify-asr) shift; verify_asr "$@" ;;
     apply) shift; apply_clean "$@" ;;
     verify-sync) shift; verify_sync "$@" ;;
     remux) shift; remux "$@" ;;
     verify-final) shift; verify_final "$@" ;;
     assemble-report) shift; assemble_report "$@" ;;
     publish) shift; publish "$@" ;;
-    *) echo "usage: subtitle-sync.sh <install-tools|download-film|extract|inspect|analyze|apply|verify-sync|remux|verify-final|assemble-report|publish> [args]" >&2; exit 2 ;;
+    *) echo "usage: subtitle-sync.sh <install-tools|download-film|extract|inspect|analyze|asr|verify-asr|apply|verify-sync|remux|verify-final|assemble-report|publish> [args]" >&2; exit 2 ;;
   esac
 }
 

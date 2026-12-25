@@ -19,6 +19,7 @@ on:
       - ".github/workflows/subtitle-sync.yml"
       - "scripts/subtitle-sync.sh"
       - "scripts/subtitle_analyze.py"
+      - "scripts/subtitle_asr.py"
       - "scripts/subtitle_apply.py"
   workflow_dispatch:
     inputs:
@@ -90,6 +91,8 @@ jobs:
         run: bash scripts/subtitle-sync.sh inspect
       - name: Measure sync offset / drift (envelope correlation)
         run: bash scripts/subtitle-sync.sh analyze
+      - name: ASR sync measurement (Whisper, sampled windows)
+        run: bash scripts/subtitle-sync.sh asr
       - name: Assemble analysis report
         if: ${{ !cancelled() }}
         run: |
@@ -110,6 +113,13 @@ jobs:
             echo '## Analyzer log (stdout/stderr)'
             echo '```'
             cat analyze.log 2>/dev/null || echo "(analyze.log missing)"
+            echo '```'
+            echo ""
+            cat ASR-REPORT.md 2>/dev/null || echo "(ASR-REPORT.md missing - ASR step failed?)"
+            echo ""
+            echo '## asr.env'
+            echo '```'
+            cat asr.env 2>/dev/null || echo "(asr.env missing)"
             echo '```'
           } > ANALYSIS-REPORT.md || true
           cat ANALYSIS-REPORT.md || true
@@ -141,6 +151,8 @@ jobs:
             SYNC-REPORT.md
             sync.env
             analyze.log
+            ASR-REPORT.md
+            asr.env
             film-probe-summary.txt
           if-no-files-found: warn
           retention-days: 7
@@ -161,8 +173,12 @@ jobs:
         run: bash scripts/subtitle-sync.sh extract
       - name: Re-measure sync (for the release report)
         run: bash scripts/subtitle-sync.sh analyze
+      - name: ASR sync measurement (original subtitle)
+        run: bash scripts/subtitle-sync.sh asr
       - name: Clean credits and apply measured retiming
         run: bash scripts/subtitle-sync.sh apply
+      - name: Verify cleaned subtitle sync by ASR (must be ~0)
+        run: bash scripts/subtitle-sync.sh verify-asr
       - name: Verify cleaned subtitle sync (residual must be ~0)
         run: bash scripts/subtitle-sync.sh verify-sync
       - name: Remux film with cleaned subtitle (stream copy)
