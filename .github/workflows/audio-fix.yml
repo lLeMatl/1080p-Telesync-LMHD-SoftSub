@@ -37,20 +37,26 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  # Processing parameters (agent sets these from the analysis issue).
+  # Processing parameters from the analysis (run 51759952525, Issue #9):
+  # source is a clean studio AAC stereo track (no hiss: HF quiet -96 dBFS,
+  # no rumble: sub quiet -77 dBFS, 0 clipped samples, no DC) BUT mastered
+  # ~30 dB below standard: integrated -44.07 LUFS, true peak -28.66 dBTP.
+  # => loudnorm to -14 LUFS / TP -1.5 (dynamic: linear headroom insufficient
+  #    by ~2.9 dB), no denoise/high-pass (nothing to remove; would dull SFX),
+  #    re-encode AAC 320k (transparent), layout/sample-rate preserved.
   AUDIO_I_TGT: "-14"
   AUDIO_TP_TGT: "-1.5"
   AUDIO_LRA_TGT: "11"
-  AUDIO_LINEAR: "true"
+  AUDIO_LINEAR: "false"
   AUDIO_HP_HZ: "0"
   AUDIO_DENOISE: "off"
-  AUDIO_OUT_BITRATE: ""
+  AUDIO_OUT_BITRATE: "320000"
   # loudnorm measured_* (from analysis; in-job loudnorm.json takes precedence)
-  AUDIO_MEAS_I: ""
-  AUDIO_MEAS_TP: ""
-  AUDIO_MEAS_LRA: ""
-  AUDIO_MEAS_THRESH: ""
-  AUDIO_MEAS_OFFSET: ""
+  AUDIO_MEAS_I: "-44.07"
+  AUDIO_MEAS_TP: "-28.66"
+  AUDIO_MEAS_LRA: "4.40"
+  AUDIO_MEAS_THRESH: "-54.17"
+  AUDIO_MEAS_OFFSET: "-0.11"
   FILM_NAME: "Avengers.Doomsday.2026.1080p.WEB-DL.LMHD.SoftSub.MarvelVerse.AV1.mkv"
 
 jobs:
