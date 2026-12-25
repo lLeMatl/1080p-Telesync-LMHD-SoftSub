@@ -122,6 +122,13 @@ avsync() {
     --report AVSYNC-REPORT.md --env-out avsync.env
 }
 
+probe_old() {
+  log "probing old film (pre-loudnorm) stream start offsets ..."
+  "$SKILL_DIR/scripts/probe.sh" -j film-old.mkv > old-probe.json
+  "$SKILL_DIR/scripts/probe.sh" film-old.mkv > old-probe-summary.txt 2>/dev/null || true
+  cat old-probe-summary.txt 2>/dev/null || true
+}
+
 extract_audio_old() {
   log "extracting old (pre-loudnorm) audio to raw s16le ..."
   ffmpeg -hide_banner -loglevel warning -y -i film-old.mkv -map 0:a:0 \
@@ -157,6 +164,16 @@ def envget(path, key, default=""):
     except Exception:
         pass
     return default
+
+old_start_diff_ms = None
+try:
+    _old = json.load(open("old-probe.json"))
+    _ov = next(s for s in _old["streams"] if s["codec_type"] == "video")
+    _oa = next(s for s in _old["streams"] if s["codec_type"] == "audio")
+    old_start_diff_ms = (float(_oa.get("start_time", 0) or 0)
+                         - float(_ov.get("start_time", 0) or 0)) * 1000.0
+except Exception:
+    pass
 
 probe = json.load(open("cur-probe.json"))
 streams = probe["streams"]
@@ -369,6 +386,7 @@ main() {
     extract-audio-cur) shift; extract_audio_cur "$@" ;;
     cadence) shift; cadence "$@" ;;
     avsync) shift; avsync "$@" ;;
+    probe-old) shift; probe_old "$@" ;;
     extract-audio-old) shift; extract_audio_old "$@" ;;
     audiolag) shift; audiolag "$@" ;;
     assemble-analyze) shift; assemble_analyze "$@" ;;

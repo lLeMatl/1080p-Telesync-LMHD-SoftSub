@@ -82,7 +82,10 @@ def cmd_packets(args):
     shorts = int(np.sum(d < short_thr))
     zeros = int(np.sum(d < 0.001))
     gaps_sorted = sorted(gaps, key=lambda x: -x[1])[:15]
-    fps = 1000.0 / med if med > 0 else 0.0
+    # fps from span: Matroska timestamps are quantized to 1 ms, so the
+    # median delta (16 or 17 ms) is a biased fps estimator.
+    span = float(pts[-1] - pts[0])
+    fps = (len(pts) - 1) / span if span > 0 else 0.0
     print(f"packets: {len(pts)} frames, span {pts[-1]-pts[0]:.3f}s")
     print(f"frame duration ms: median {med:.3f} mean {mean:.3f} std {std:.3f} "
           f"min {float(d.min()):.3f} max {float(d.max()):.3f}")
@@ -157,6 +160,7 @@ def window_lag(flash_grid, flux_slice, bin_sec=0.01, max_lag_sec=1.5):
 
 
 def decode_luma_means(film, t0, dur, w=160, h=90):
+    """Return (mean luma per frame, motion energy per frame)."""
     cmd = ["ffmpeg", "-v", "error", "-ss", f"{t0:.3f}", "-i", film,
            "-t", f"{dur:.3f}", "-vf", f"scale={w}:{h},format=gray",
            "-f", "rawvideo", "-"]
@@ -164,9 +168,14 @@ def decode_luma_means(film, t0, dur, w=160, h=90):
     fs = w * h
     n = len(raw) // fs
     if n == 0:
-        return np.zeros(0, dtype=np.float64)
+        return np.zeros(0, dtype=np.float64), np.zeros(0, dtype=np.float64)
     arr = np.frombuffer(raw[: n * fs], dtype=np.uint8).reshape(n, fs)
-    return arr.mean(axis=1).astype(np.float64)
+    luma = arr.mean(axis=1).astype(np.float64)
+    motion = np.zeros(n, dtype=np.float64)
+    if n > 1:
+        motion[1:] = np.abs(np.diff(arr.astype(np.int16), axis=0)).mean(axis=1)
+        motion[0] = motion[1]
+    return luma, motion
 
 
 def cmd_avsync(args):
@@ -221,48 +230,63 @@ def cmd_avsync(args):
         flash = np.diff(luma, prepend=luma[0])
         flash = np.maximum(flash, 0.0)
         flash = smooth(flash.astype(np.float32), 3)
-        # upsample flash (frame rate) onto the 10 ms grid
+        mot = smooth(motion.astype(np.float32), 3)
+        # upsample frame-rate signals onto the 10 ms grid
         t_frames = t0 + np.arange(len(flash)) / fps_guess
         t_grid = t0 + np.arange(int(win / bin_sec)) * bin_sec
         flash_grid = np.interp(t_grid, t_frames, flash).astype(np.float32)
+        mot_grid = np.interp(t_grid, t_frames, mot).astype(np.float32)
         i0 = int(t0 / bin_sec)
         flux_slice = flux[i0:i0 + len(flash_grid)]
         m = min(len(flash_grid), len(flux_slice))
-        lag_ms, sc, ratio = window_lag(flash_grid[:m], flux_slice[:m], bin_sec)
-        results.append((t0 + win / 2, lag_ms, sc, ratio))
-        print(f"window @{t0:.0f}s: lag {lag_ms:+.1f} ms (score {sc:.4f}, "
-              f"ratio {ratio:.2f})", flush=True)
+        f_lag, f_sc, f_r = window_lag(flash_grid[:m], flux_slice[:m], bin_sec)
+        m_lag, m_sc, m_r = window_lag(mot_grid[:m], flux_slice[:m], bin_sec)
+        results.append((t0 + win / 2, f_lag, f_sc, f_r, m_lag, m_sc, m_r))
+        print(f"window @{t0:.0f}s: flash lag {f_lag:+.1f} ms (score {f_sc:.4f}, "
+              f"ratio {f_r:.2f}); motion lag {m_lag:+.1f} ms (score {m_sc:.4f}, "
+              f"ratio {m_r:.2f})", flush=True)
 
-    valid = [r for r in results if r[2] >= 0.15 and r[3] >= 1.10]
-    if len(valid) < 3:
-        valid = [r for r in results if r[2] >= 0.10]
-    lags = np.array([r[1] for r in valid]) if valid else np.zeros(0)
-    med = float(np.median(lags)) if len(lags) else 0.0
-    mad = float(np.median(np.abs(lags - med))) if len(lags) else 0.0
+    def pick(idx_lag, idx_sc, idx_r):
+        v = [r for r in results if r[idx_sc] >= 0.15 and r[idx_r] >= 1.10]
+        if len(v) < 3:
+            v = [r for r in results if r[idx_sc] >= 0.10]
+        lags = np.array([r[idx_lag] for r in v]) if v else np.zeros(0)
+        med = float(np.median(lags)) if len(lags) else 0.0
+        mad = float(np.median(np.abs(lags - med))) if len(lags) else 0.0
+        return v, med, mad
+
+    valid_f, med_f, mad_f = pick(1, 2, 3)
+    valid_m, med_m, mad_m = pick(4, 5, 6)
 
     lines = [
-        "## Audio-vs-video sync (flash/onset correlation)",
+        "## Audio-vs-video sync (flash/motion vs audio-onset correlation)",
         "",
-        f"- Windows measured: {len(results)}; used: {len(valid)}",
-        f"- Median lag (audio later than video > 0): **{med:+.1f} ms**; "
-        f"MAD {mad:.1f} ms",
+        f"- Windows measured: {len(results)}",
+        f"- Motion-energy signal: median lag **{med_m:+.1f} ms** (MAD {mad_m:.1f} ms, "
+        f"{len(valid_m)} windows used)",
+        f"- Flash signal: median lag **{med_f:+.1f} ms** (MAD {mad_f:.1f} ms, "
+        f"{len(valid_f)} windows used)",
+        "- Convention: lag > 0 = audio later than video.",
         "- Note: flux onset detection has a small systematic bias "
         "(≈ +10..30 ms); treat |lag| < ~30 ms as in-sync.",
         "",
     ]
-    for (c, lag, sc, r) in results:
-        tag = "USED" if (c, lag, sc, r) in valid else "rejected"
-        lines.append(f"- centre {c:.0f}s: lag {lag:+.1f} ms (score {sc:.4f}, "
-                     f"ratio {r:.2f}) [{tag}]")
+    for r in results:
+        c, fl, fs_, fr, ml, ms_, mr = r
+        lines.append(
+            f"- centre {c:.0f}s: flash {fl:+.1f} ms (score {fs_:.4f}, ratio {fr:.2f}); "
+            f"motion {ml:+.1f} ms (score {ms_:.4f}, ratio {mr:.2f})")
     lines.append("")
     report = "\n".join(lines)
     with open(args.report, "w", encoding="utf-8") as f:
         f.write(report)
     with open(args.env_out, "w") as f:
-        f.write(f"AVSYNC_LAG_MS={med:.1f}\n")
-        f.write(f"AVSYNC_MAD_MS={mad:.1f}\n")
-        f.write(f"AVSYNC_WINDOWS_USED={len(valid)}\n")
+        f.write(f"AVSYNC_LAG_MS={med_m:.1f}\n")
+        f.write(f"AVSYNC_MAD_MS={mad_m:.1f}\n")
+        f.write(f"AVSYNC_WINDOWS_USED={len(valid_m)}\n")
         f.write(f"AVSYNC_WINDOWS_TOTAL={len(results)}\n")
+        f.write(f"AVSYNC_FLASH_LAG_MS={med_f:.1f}\n")
+        f.write(f"AVSYNC_FLASH_MAD_MS={mad_f:.1f}\n")
     print(report, flush=True)
     return 0
 
