@@ -2,13 +2,11 @@
 # Size-reduction test: can we encode smaller than the current AV1 master
 # (SVT-AV1 preset 4, CRF 15, VMAF ~97) without perceptual quality loss?
 #
-# On a hard 120 s action segment taken from the ORIGINAL HEVC source,
+# On a hard 60 s action segment taken from the ORIGINAL HEVC source,
 # encode candidates:
 #   C0  preset4 CRF15                      (replica of current master)
-#   C1  preset3 CRF15
 #   C2  preset3 CRF15 + film-grain synthesis
 #   C3  preset3 CRF18 + film-grain synthesis
-#   C4  preset2 CRF16 + film-grain synthesis
 # then measure VMAF of every candidate against the source segment.
 # Report (issue) = size + VMAF table. Changes nothing in the releases.
 set -eEuo pipefail
@@ -18,7 +16,7 @@ REPO_SLUG="${GITHUB_REPOSITORY:-lLeMatl/1080p-Telesync-LMHD-SoftSub}"
 SRC_TAG="dl-20261224231058-51682978778"
 SRC_NAME="Avengers.Doomsday.2026.1080p.WEB-DL.LMHD.SoftSub.MarvelVerse.mkv"
 SEG_START="${SEG_START:-5580}"
-SEG_DUR="${SEG_DUR:-120}"
+SEG_DUR="${SEG_DUR:-60}"
 GRAIN_PARAMS="film-grain=25:film-grain-denoise=1"
 VMAF_MODEL="${VMAF_MODEL:-$PWD/vmaf-repo/model/vmaf_v0.6.1.json}"
 FFMPEG_BIN="${FFMPEG_BIN:-ffmpeg}"
@@ -148,7 +146,7 @@ assemble_report() {
   python3 - <<'PY'
 import json, os
 seg_start = os.environ.get("SEG_START", "5580")
-seg_dur = float(os.environ.get("SEG_DUR", "120"))
+seg_dur = float(os.environ.get("SEG_DUR", "60"))
 def vmaf(name):
     p = f"vmaf-{name}.json"
     if not os.path.exists(p):
@@ -209,7 +207,7 @@ out += [
     "",
     "- C0 replicates the current master's recipe (preset 4 / CRF 15) on this segment.",
     "- A candidate 'wins' if it is smaller than C0 at equal-or-better VMAF mean.",
-    "- Film-grain candidates (C2-C4) denoise before encoding and let the decoder "
+    "- Film-grain candidates (C2/C3) denoise before encoding and let the decoder "
     "re-synthesize grain: large bitrate savings with similar perceived quality.",
     "",
 ]
