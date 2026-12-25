@@ -1,0 +1,335 @@
+#!/usr/bin/env python3
+"""A/V quality measurements: frame timing, cadence, AV sync, audio lag.
+
+Subcommands:
+  packets  packets.tsv            -> frame-duration stats from ffprobe packet PTS
+  avsync   audio.rawdata FILM     -> audio-vs-video lag: spectral-flux onsets
+                                     (audio) vs luma-flash derivative (video)
+                                     in the loudest windows of the film
+  audiolag old.rawdata new.rawdata-> lag of new audio vs old audio
+                                     (envelope cross-correlation)
+
+Conventions: positive lag = the second signal is LATER than the first.
+"""
+import argparse
+import os
+import subprocess
+import sys
+
+import numpy as np
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from subtitle_analyze import (  # noqa: E402
+    block_reduce, cosine_scores, normalize_clip, refine, smooth,
+    stft_envelopes,
+)
+
+
+# ------------------------------------------------------------------ packets --
+def cmd_packets(args):
+    pts = []
+    with open(args.tsv) as f:
+        for line in f:
+            tok = line.strip().split(",")
+            if not tok:
+                continue
+            try:
+                pts.append(float(tok[0]))
+            except ValueError:
+                continue
+    pts = np.array(sorted(pts), dtype=np.float64)
+    if len(pts) < 3:
+        print("ERROR: too few packets", file=sys.stderr)
+        return 1
+    d = np.diff(pts) * 1000.0  # ms
+    med = float(np.median(d))
+    mean = float(np.mean(d))
+    std = float(np.std(d))
+    gap_thr = 1.5 * med
+    short_thr = 0.5 * med
+    gaps = [(float(pts[i]), float(d[i])) for i in range(len(d)) if d[i] > gap_thr]
+    shorts = int(np.sum(d < short_thr))
+    zeros = int(np.sum(d < 0.001))
+    gaps_sorted = sorted(gaps, key=lambda x: -x[1])[:15]
+    fps = 1000.0 / med if med > 0 else 0.0
+    print(f"packets: {len(pts)} frames, span {pts[-1]-pts[0]:.3f}s")
+    print(f"frame duration ms: median {med:.3f} mean {mean:.3f} std {std:.3f} "
+          f"min {float(d.min()):.3f} max {float(d.max()):.3f}")
+    print(f"implied fps: {fps:.4f}; gaps>1.5x median: {len(gaps)}; "
+          f"short<0.5x: {shorts}; zero-delta: {zeros}")
+    lines = [
+        "## Frame timing (packet PTS)",
+        "",
+        f"- Frames (video packets): {len(pts)}",
+        f"- Span: {pts[-1]-pts[0]:.3f} s; implied fps (from median delta): {fps:.4f}",
+        f"- Frame duration: median {med:.3f} ms, mean {mean:.3f} ms, "
+        f"std {std:.3f} ms, min {float(d.min()):.3f} ms, max {float(d.max()):.3f} ms",
+        f"- Gaps >1.5x median: {len(gaps)}; short deltas <0.5x median: {shorts}; "
+        f"zero deltas: {zeros}",
+        "",
+        "Top gaps (time s -> gap ms):",
+        "",
+    ]
+    if gaps_sorted:
+        lines += [f"- {t:.3f}s -> {g:.1f} ms" for t, g in gaps_sorted]
+    else:
+        lines.append("- none")
+    lines.append("")
+    report = "\n".join(lines)
+    with open(args.report, "w", encoding="utf-8") as f:
+        f.write(report)
+    with open(args.env_out, "w") as f:
+        f.write(f"PKT_COUNT={len(pts)}\n")
+        f.write(f"FRAME_MEDIAN_MS={med:.3f}\n")
+        f.write(f"FRAME_MEAN_MS={mean:.3f}\n")
+        f.write(f"FRAME_STD_MS={std:.3f}\n")
+        f.write(f"IMPLIED_FPS={fps:.4f}\n")
+        f.write(f"GAP_COUNT_1P5={len(gaps)}\n")
+        f.write(f"SHORT_COUNT={shorts}\n")
+        f.write(f"ZERO_COUNT={zeros}\n")
+        f.write(f"MAX_GAP_MS={float(d.max()):.3f}\n")
+        if gaps_sorted:
+            f.write(f"MAX_GAP_AT_S={gaps_sorted[0][0]:.3f}\n")
+    print(report)
+    return 0
+
+
+# ------------------------------------------------------------------- avsync --
+def best_lag_interp(scores, lags):
+    i = int(np.argmax(scores))
+    delta = 0.0
+    if 0 < i < len(scores) - 1:
+        a, b, c = float(scores[i - 1]), float(scores[i]), float(scores[i + 1])
+        denom = (a - 2 * b + c)
+        if denom != 0:
+            delta = 0.5 * (a - c) / denom
+            delta = float(np.clip(delta, -1.0, 1.0))
+    return float(lags[i]) + delta, float(scores[i])
+
+
+def window_lag(flash_grid, flux_slice, bin_sec=0.01, max_lag_sec=1.5):
+    """Lag (ms) of flux vs flash. Positive = audio (flux) LATER than video."""
+    max_lag = int(round(max_lag_sec / bin_sec))
+    lags = np.arange(-max_lag, max_lag + 1)
+    scores = cosine_scores(flash_grid, flux_slice, lags)
+    lag_bins, sc = best_lag_interp(scores, lags)
+    second = 0.0
+    excl = int(round(0.25 / bin_sec))
+    for lg, s in zip(lags, scores):
+        if abs(int(lg) - int(round(lag_bins))) > excl:
+            second = max(second, float(s))
+    ratio = (sc / second) if second > 0 else float("inf")
+    return lag_bins * bin_sec * 1000.0, sc, ratio
+
+
+def decode_luma_means(film, t0, dur, w=160, h=90):
+    cmd = ["ffmpeg", "-v", "error", "-ss", f"{t0:.3f}", "-i", film,
+           "-t", f"{dur:.3f}", "-vf", f"scale={w}:{h},format=gray",
+           "-f", "rawvideo", "-"]
+    raw = subprocess.run(cmd, stdout=subprocess.PIPE, check=True).stdout
+    fs = w * h
+    n = len(raw) // fs
+    if n == 0:
+        return np.zeros(0, dtype=np.float64)
+    arr = np.frombuffer(raw[: n * fs], dtype=np.uint8).reshape(n, fs)
+    return arr.mean(axis=1).astype(np.float64)
+
+
+def cmd_avsync(args):
+    sr, ch = args.sample_rate, args.channels
+    bin_sec = 0.01
+    mm = np.memmap(args.raw, dtype="<i2", mode="r")
+    n_frames = len(mm) // ch
+    duration = n_frames / sr
+    # mono downmix, chunked (memory-light enough for the runner)
+    mono_chunks = []
+    step = sr * 30
+    for i0 in range(0, n_frames, step):
+        i1 = min(i0 + step, n_frames)
+        x = mm[i0 * ch:i1 * ch].reshape(-1, ch).astype(np.float32) / 32768.0
+        mono_chunks.append(x.mean(axis=1))
+    mono = np.concatenate(mono_chunks) if mono_chunks else np.zeros(0, np.float32)
+    del mono_chunks
+    _energy, flux = stft_envelopes(mono, sr, hop_sec=bin_sec)
+    del mono
+    flux = normalize_clip(smooth(flux, 3), 50, 99)
+    n_bins = len(flux)
+    print(f"flux envelope: {n_bins} bins ({n_bins*bin_sec:.1f}s)", flush=True)
+
+    # candidate action windows: 60s blocks ranked by flux energy
+    win = 90.0
+    block = 60.0
+    energies = []
+    nb = int(duration // block)
+    for b in range(nb):
+        i0 = int(b * block / bin_sec)
+        i1 = int((b + 1) * block / bin_sec)
+        energies.append(float(np.sum(flux[i0:i1] ** 2)))
+    order = np.argsort(energies)[::-1]
+    chosen = []
+    for b in order:
+        t0 = float(b * block)
+        if all(abs(t0 - c) >= 600 for c in chosen):
+            chosen.append(t0)
+        if len(chosen) >= 6:
+            break
+    chosen.sort()
+    print(f"action windows (s): {[f'{c:.0f}' for c in chosen]}", flush=True)
+
+    results = []
+    fps_guess = 60.0
+    for t0 in chosen:
+        luma = decode_luma_means(args.film, t0, win)
+        if len(luma) < int(win * fps_guess * 0.9):
+            print(f"window @{t0:.0f}s: too few frames decoded ({len(luma)})",
+                  flush=True)
+            continue
+        flash = np.diff(luma, prepend=luma[0])
+        flash = np.maximum(flash, 0.0)
+        flash = smooth(flash.astype(np.float32), 3)
+        # upsample flash (frame rate) onto the 10 ms grid
+        t_frames = t0 + np.arange(len(flash)) / fps_guess
+        t_grid = t0 + np.arange(int(win / bin_sec)) * bin_sec
+        flash_grid = np.interp(t_grid, t_frames, flash).astype(np.float32)
+        i0 = int(t0 / bin_sec)
+        flux_slice = flux[i0:i0 + len(flash_grid)]
+        m = min(len(flash_grid), len(flux_slice))
+        lag_ms, sc, ratio = window_lag(flash_grid[:m], flux_slice[:m], bin_sec)
+        results.append((t0 + win / 2, lag_ms, sc, ratio))
+        print(f"window @{t0:.0f}s: lag {lag_ms:+.1f} ms (score {sc:.4f}, "
+              f"ratio {ratio:.2f})", flush=True)
+
+    valid = [r for r in results if r[2] >= 0.15 and r[3] >= 1.10]
+    if len(valid) < 3:
+        valid = [r for r in results if r[2] >= 0.10]
+    lags = np.array([r[1] for r in valid]) if valid else np.zeros(0)
+    med = float(np.median(lags)) if len(lags) else 0.0
+    mad = float(np.median(np.abs(lags - med))) if len(lags) else 0.0
+
+    lines = [
+        "## Audio-vs-video sync (flash/onset correlation)",
+        "",
+        f"- Windows measured: {len(results)}; used: {len(valid)}",
+        f"- Median lag (audio later than video > 0): **{med:+.1f} ms**; "
+        f"MAD {mad:.1f} ms",
+        "- Note: flux onset detection has a small systematic bias "
+        "(≈ +10..30 ms); treat |lag| < ~30 ms as in-sync.",
+        "",
+    ]
+    for (c, lag, sc, r) in results:
+        tag = "USED" if (c, lag, sc, r) in valid else "rejected"
+        lines.append(f"- centre {c:.0f}s: lag {lag:+.1f} ms (score {sc:.4f}, "
+                     f"ratio {r:.2f}) [{tag}]")
+    lines.append("")
+    report = "\n".join(lines)
+    with open(args.report, "w", encoding="utf-8") as f:
+        f.write(report)
+    with open(args.env_out, "w") as f:
+        f.write(f"AVSYNC_LAG_MS={med:.1f}\n")
+        f.write(f"AVSYNC_MAD_MS={mad:.1f}\n")
+        f.write(f"AVSYNC_WINDOWS_USED={len(valid)}\n")
+        f.write(f"AVSYNC_WINDOWS_TOTAL={len(results)}\n")
+    print(report, flush=True)
+    return 0
+
+
+# ----------------------------------------------------------------- audiolag --
+def rms_envelope_file(path, sr, ch, bin_sec=0.01):
+    mm = np.memmap(path, dtype="<i2", mode="r")
+    n_frames = len(mm) // ch
+    spb = int(round(sr * bin_sec))
+    n_bins = n_frames // spb
+    env = np.zeros(n_bins, dtype=np.float64)
+    chunk_bins = 1000  # 10 s per chunk
+    for b0 in range(0, n_bins, chunk_bins):
+        b1 = min(b0 + chunk_bins, n_bins)
+        x = mm[b0 * spb * ch:b1 * spb * ch].reshape(-1, ch)
+        x = x.astype(np.float32).mean(axis=1) / 32768.0
+        x = x.reshape(b1 - b0, spb)
+        env[b0:b1] = np.sqrt(np.mean(x.astype(np.float64) ** 2, axis=1))
+    return env.astype(np.float32)
+
+
+def cmd_audiolag(args):
+    sr, ch = args.sample_rate, args.channels
+    bin_sec = 0.01
+    e_old = rms_envelope_file(args.old, sr, ch, bin_sec)
+    e_new = rms_envelope_file(args.new, sr, ch, bin_sec)
+    e_old = normalize_clip(smooth(e_old, 5).astype(np.float32), 10, 90)
+    e_new = normalize_clip(smooth(e_new, 5).astype(np.float32), 10, 90)
+    m = min(len(e_old), len(e_new))
+    e_old, e_new = e_old[:m], e_new[:m]
+    # coarse +-3 s at 100 ms, then fine +-0.3 s at 10 ms
+    step = int(round(0.1 / bin_sec))
+    o_c = block_reduce(e_old, step, "max")
+    n_c = block_reduce(e_new, step, "max")
+    max_lag = int(round(3.0 / 0.1))
+    lags = np.arange(-max_lag, max_lag + 1)
+    scores = cosine_scores(o_c, n_c, lags)
+    i = int(np.argmax(scores))
+    lag_c = int(lags[i])
+    second = 0.0
+    for j, s in enumerate(scores):
+        if abs(int(lags[j]) - lag_c) > 10:
+            second = max(second, float(s))
+    off_ms, sc = refine(e_old, e_new, bin_sec, lag_c * step, half_sec=0.3)
+    ratio = (sc / second) if second > 0 else float("inf")
+    print(f"audiolag: new audio lag vs old = {off_ms:+.1f} ms "
+          f"(score {sc:.4f}, second {second:.4f}, ratio {ratio:.2f})", flush=True)
+    lines = [
+        "## Old-vs-new audio lag (re-encode delay check)",
+        "",
+        f"- Lag of new audio vs old (positive = new is later): "
+        f"**{off_ms:+.1f} ms** (score {sc:.4f}, competing {second:.4f}, "
+        f"ratio {ratio:.2f})",
+        "",
+    ]
+    report = "\n".join(lines)
+    with open(args.report, "w", encoding="utf-8") as f:
+        f.write(report)
+    with open(args.env_out, "w") as f:
+        f.write(f"AUDIOLAG_MS={off_ms:.1f}\n")
+        f.write(f"AUDIOLAG_SCORE={sc:.4f}\n")
+        f.write(f"AUDIOLAG_RATIO={ratio:.2f}\n")
+    return 0
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    p = sub.add_parser("packets")
+    p.add_argument("tsv")
+    p.add_argument("--report", default="PACKETS-REPORT.md")
+    p.add_argument("--env-out", default="packets.env")
+    p.set_defaults(fn=cmd_packets)
+
+    p = sub.add_parser("avsync")
+    p.add_argument("raw")
+    p.add_argument("film")
+    p.add_argument("--sample-rate", type=int, required=True)
+    p.add_argument("--channels", type=int, required=True)
+    p.add_argument("--report", default="AVSYNC-REPORT.md")
+    p.add_argument("--env-out", default="avsync.env")
+    p.set_defaults(fn=cmd_avsync)
+
+    p = sub.add_parser("audiolag")
+    p.add_argument("old")
+    p.add_argument("new")
+    p.add_argument("--sample-rate", type=int, required=True)
+    p.add_argument("--channels", type=int, required=True)
+    p.add_argument("--report", default="AUDIOLAG-REPORT.md")
+    p.add_argument("--env-out", default="audiolag.env")
+    p.set_defaults(fn=cmd_audiolag)
+
+    args = ap.parse_args()
+    return args.fn(args)
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except Exception:
+        import traceback
+        traceback.print_exc()
+        sys.exit(1)
