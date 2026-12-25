@@ -30,7 +30,15 @@ jobs:
           echo "=== ORIGINAL loudnorm (target I=-14 TP=-1.5 LRA=11) ==="
           ffmpeg -i orig.mkv -map 0:a:0 -af loudnorm=I=-14:TP=-1.5:LRA=11:print_format=json -f null - 2>loud_orig.txt || true
           grep -A 14 '"input_i"' loud_orig.txt | tail -16
-          ffmpeg -i orig.mkv -map 0:a:0 -af volumedetect -f null - 2>&1 | grep -E 'mean_volume|max_volume' || true
+          VOL=$(ffmpeg -i orig.mkv -map 0:a:0 -af volumedetect -f null - 2>&1 | grep -E 'mean_volume|max_volume' || true)
+          echo "$VOL"
+          II=$(awk -F'"' '/"input_i"/{v=$4} END{print v}' loud_orig.txt)
+          IT=$(awk -F'"' '/"input_tp"/{v=$4} END{print v}' loud_orig.txt)
+          IL=$(awk -F'"' '/"input_lra"/{v=$4} END{print v}' loud_orig.txt)
+          IH=$(awk -F'"' '/"input_thresh"/{v=$4} END{print v}' loud_orig.txt)
+          TO=$(awk -F'"' '/"target_offset"/{v=$4} END{print v}' loud_orig.txt)
+          echo "::notice title=ORIGINAL loudnorm::input_i=$II input_tp=$IT input_lra=$IL input_thresh=$IH target_offset=$TO"
+          echo "::notice title=ORIGINAL volume::$(echo "$VOL" | tr '\n' ';')" 
 
       - name: Download and measure FINAL (release v9-final)
         env:
@@ -44,5 +52,13 @@ jobs:
           echo "=== FINAL loudnorm (target I=-14 TP=-1.5 LRA=11) ==="
           ffmpeg -i final.mkv -map 0:a:0 -af loudnorm=I=-14:TP=-1.5:LRA=11:print_format=json -f null - 2>loud_fin.txt || true
           grep -A 14 '"input_i"' loud_fin.txt | tail -16
-          ffmpeg -i final.mkv -map 0:a:0 -af volumedetect -f null - 2>&1 | grep -E 'mean_volume|max_volume' || true
+          VOL=$(ffmpeg -i final.mkv -map 0:a:0 -af volumedetect -f null - 2>&1 | grep -E 'mean_volume|max_volume' || true)
+          echo "$VOL"
+          II=$(awk -F'"' '/"input_i"/{v=$4} END{print v}' loud_fin.txt)
+          IT=$(awk -F'"' '/"input_tp"/{v=$4} END{print v}' loud_fin.txt)
+          IL=$(awk -F'"' '/"input_lra"/{v=$4} END{print v}' loud_fin.txt)
+          IH=$(awk -F'"' '/"input_thresh"/{v=$4} END{print v}' loud_fin.txt)
+          TO=$(awk -F'"' '/"target_offset"/{v=$4} END{print v}' loud_fin.txt)
+          echo "::notice title=FINAL loudnorm::input_i=$II input_tp=$IT input_lra=$IL input_thresh=$IH target_offset=$TO"
+          echo "::notice title=FINAL volume::$(echo "$VOL" | tr '\n' ';')" 
           ffprobe -v error -show_entries stream=codec_type,codec_name,width,height,sample_rate,channels -show_entries format=duration,size -of default=noprint_wrappers=1 final.mkv
