@@ -41,11 +41,12 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  # Retiming measured by ASR analysis (run 51753685371, Issue #6):
-  # offset(t) = -0.00102322*t + 1.0698s  =>  scale 1.001023, shift -1070 ms.
-  # Envelope onset-flux independently measured slope -0.001058 (cross-check).
-  SUB_SHIFT_MS: "-1070"
-  SUB_SCALE: "1.001023"
+  # Retiming measured by ASR (run 51753685371, Issue #6), refined by the
+  # verification residuals of run 51755945446 (Issue #7): composed model
+  # offset(t) = -0.001067*t + 1.192s  =>  scale 1.001067, shift -1192 ms.
+  # (Onset-flux envelope independently measured slope -0.001058.)
+  SUB_SHIFT_MS: "-1192"
+  SUB_SCALE: "1.001067"
   FILM_NAME: "Avengers.Doomsday.2026.1080p.WEB-DL.LMHD.SoftSub.MarvelVerse.AV1.mkv"
 
 jobs:
