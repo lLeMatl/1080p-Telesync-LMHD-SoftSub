@@ -1,10 +1,14 @@
 name: Watermark samples
 
-# Burns a TINY glassy "Marvel Verse" watermark into the film picture
-# itself (letterbox-aware: detected with cropdetect, so it never sits
-# on the black bars) in the 15-minute sample videos and publishes
-# them as the sample-v3 release. The full film file in Drive is
-# never touched.
+# Re-encodes the 15-minute samples with:
+#  - a professional, very subtle watermark: small semi-transparent
+#    "Marvel Verse" text (no box, soft shadow) placed INSIDE the film
+#    picture (letterbox detected with cropdetect, never on black bars)
+#  - faststart (moov atom at the front) so the online player starts
+#    almost instantly instead of waiting for the whole file
+# Publishes as the sample-v4 release. The full film in Drive is
+# never touched (a burned-in mark on a 4 GB AV1 master would need a
+# multi-hour re-encode + re-upload and would degrade quality).
 on:
   workflow_dispatch:
 
@@ -32,7 +36,7 @@ jobs:
           done
           ls -lh
 
-      - name: Burn tiny watermark inside the picture (letterbox-aware)
+      - name: Professional watermark + faststart encode
         run: |
           mkdir -p /tmp/wmout
           FONT=/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf
@@ -48,25 +52,26 @@ jobs:
             else
               cw=0; ch=$(( H * 74 / 100 )); cx=0; cy=$(( H * 13 / 100 ))
             fi
-            fs=$(( ch * 32 / 1000 )); [ "$fs" -lt 10 ] && fs=10
-            bw=$(( fs / 2 )); [ "$bw" -lt 4 ] && bw=4
-            wx=$(( cx + 12 )); wy=$(( cy + 10 ))
-            echo "   picture=${cw}x${ch}@${cx},${cy} fontsize=$fs boxborderw=$bw at ${wx},${wy}"
+            fs=$(( ch * 26 / 1000 )); [ "$fs" -lt 9 ] && fs=9
+            mx=$(( cw * 15 / 1000 )); [ "$mx" -lt 10 ] && mx=10
+            my=$(( ch * 20 / 1000 )); [ "$my" -lt 8 ] && my=8
+            wx=$(( cx + mx )); wy=$(( cy + my ))
+            echo "   picture=${cw}x${ch}@${cx},${cy} fontsize=$fs at ${wx},${wy}"
             ffmpeg -y -v error -stats -i "$SRC" \
-              -vf "drawtext=fontfile=$FONT:text='Marvel Verse':fontsize=$fs:fontcolor=white@0.85:box=1:boxcolor=black@0.28:boxborderw=$bw:x=$wx:y=$wy" \
-              -c:v libx264 -preset veryfast -crf 20 -c:a copy \
+              -vf "drawtext=fontfile=$FONT:text='Marvel Verse':fontsize=$fs:fontcolor=white@0.55:shadowcolor=black@0.45:shadowx=1:shadowy=1:x=$wx:y=$wy" \
+              -c:v libx264 -preset veryfast -crf 22 -movflags +faststart -c:a copy \
               "/tmp/wmout/Avengers.Doomsday.2026.SAMPLE.15min.$q.H264.AAC.MarvelVerse.mp4"
           done
           ls -lh /tmp/wmout
 
-      - name: Publish sample-v3 release
+      - name: Publish sample-v4 release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release delete sample-v3 --yes --cleanup-tag --repo "$GITHUB_REPOSITORY" || true
-          gh release create sample-v3 --repo "$GITHUB_REPOSITORY" \
-            --title "Sample v3 (tiny on-picture watermark)" \
-            --notes "15-minute samples with a very small glassy Marvel Verse watermark inside the film picture (letterbox-aware, never on the black bars). Audio unchanged. Source: sample-v1." \
+          gh release delete sample-v4 --yes --cleanup-tag --repo "$GITHUB_REPOSITORY" || true
+          gh release create sample-v4 --repo "$GITHUB_REPOSITORY" \
+            --title "Sample v4 (professional watermark + faststart)" \
+            --notes "15-minute samples: very small semi-transparent Marvel Verse watermark inside the picture (letterbox-aware), faststart moov for near-instant online playback, default 720p. Audio unchanged. Source: sample-v1." \
             /tmp/wmout/Avengers.Doomsday.2026.SAMPLE.15min.720p.H264.AAC.MarvelVerse.mp4 \
             /tmp/wmout/Avengers.Doomsday.2026.SAMPLE.15min.480p.H264.AAC.MarvelVerse.mp4 \
             /tmp/wmout/Avengers.Doomsday.2026.SAMPLE.15min.360p.H264.AAC.MarvelVerse.mp4
