@@ -16,7 +16,7 @@
 <link rel="preload" as="image" href="assets/hero-mobile.webp" media="(max-width:640px)" fetchpriority="high">
 <link rel="preconnect" href="https://github.com">
 <style>
-:root{color-scheme:dark;--coal:#0a0c0d;--ink:#101714;--jade:#173b32;--forest:#0b241c;--cold:#172633;--steel:#344b5c;--gun:#343b3d;--rust:#713a29;--fire:#d66a32;--fire2:#e57d47;--gold:#b69a62;--brown:#35251e;--silver:#a5adb0;--cream:#ece8df;--muted:#a5adb0;--line:rgba(165,173,176,.24);--line-strong:rgba(165,173,176,.4);--radius:clamp(14px,2.5vw,18px);--container:72rem;--gutter:clamp(16px,4vw,40px);--touch:48px;--space-section:clamp(56px,9vw,96px);--fs-hero:clamp(3.1rem,11vw + 1rem,8.5rem);--fs-h2:clamp(1.7rem,3.2vw + .7rem,2.5rem);--fs-lead:clamp(1.05rem,1.2vw + .8rem,1.25rem)}
+:root{color-scheme:dark;--coal:#0a0c0d;--ink:#101714;--jade:#173b32;--forest:#0b241c;--cold:#172633;--steel:#344b5c;--gun:#343b3d;--rust:#713a29;--fire:#d66a32;--fire2:#e57d47;--gold:#b69a62;--brown:#35251e;--silver:#a5adb0;--cream:#ece8df;--muted:#a5adb0;--line:rgba(165,173,176,.24);--line-strong:rgba(165,173,176,.4);--radius:clamp(14px,2.5vw,18px);--container:72rem;--gutter:clamp(16px,4vw,40px);--touch:48px;--space-section:clamp(56px,9vw,96px);--fs-hero:clamp(2.9rem,10vw,8rem);--fs-h2:clamp(1.7rem,3.2vw + .7rem,2.5rem);--fs-lead:clamp(1.05rem,1.2vw + .8rem,1.25rem)}
 *{box-sizing:border-box}html{scroll-behavior:smooth;scroll-padding-top:5.5rem;scrollbar-gutter:stable;-webkit-text-size-adjust:100%;text-size-adjust:100%}
 body{margin:0;overflow-x:clip;background:var(--coal);color:var(--cream);font-family:system-ui,-apple-system,"Segoe UI",Roboto,"Noto Sans Arabic",Tahoma,sans-serif;line-height:1.75;-webkit-font-smoothing:antialiased;-webkit-tap-highlight-color:transparent}
 a{color:inherit;text-decoration:none}img{max-width:100%}button{cursor:pointer;font:inherit}
@@ -39,7 +39,7 @@ header.scrolled{background:rgba(10,12,13,.85);backdrop-filter:blur(14px);border-
 .navlinks{display:flex;gap:2rem;color:var(--silver);font-size:.9rem;font-weight:600}
 .navlinks a{transition:color .2s}.navlinks a:hover{color:var(--cream)}
 /* Hero */
-.hero{position:relative;isolate;display:flex;min-height:100vh;min-height:100svh;align-items:flex-end;overflow:hidden}
+.hero{position:relative;isolate;display:flex;min-height:100vh;min-height:100svh;align-items:flex-end;overflow:hidden;container-type:inline-size}
 @media(min-width:48em){.hero{align-items:center}}
 .hero-img{position:absolute;inset:0;z-index:-2;width:100%;height:100%;object-fit:cover;object-position:22% center;animation:heroZoom 2.4s cubic-bezier(.16,1,.3,1) both}
 @keyframes heroZoom{from{transform:scale(1.12)}to{transform:scale(1)}}
@@ -52,7 +52,7 @@ header.scrolled{background:rgba(10,12,13,.85);backdrop-filter:blur(14px);border-
 .fade-up{animation:fadeUp .9s cubic-bezier(.16,1,.3,1) both;animation-delay:var(--d,0s)}
 @keyframes fadeUp{from{opacity:0;transform:translateY(30px)}to{opacity:1;transform:none}}
 .eyebrow{color:var(--gold);font-weight:700;margin:0 0 .75rem}
-h1{direction:ltr;text-align:right;margin:0;font-size:var(--fs-hero);font-weight:950;text-transform:uppercase;line-height:.88;letter-spacing:-.02em}
+h1{direction:ltr;text-align:right;margin:0;font-size:var(--fs-hero);font-size:clamp(2.9rem,10.2cqw,8rem);font-weight:950;text-transform:uppercase;line-height:.88;letter-spacing:-.02em}
 h1 .fire{color:var(--fire)}
 .lead{margin:1.5rem 0 0;max-width:28rem;font-size:var(--fs-lead);line-height:1.9;color:rgba(236,232,223,.88)}
 .hero-actions{display:flex;flex-wrap:wrap;gap:.75rem;margin-top:2rem}
@@ -91,7 +91,7 @@ h2.sec-title{font-size:var(--fs-h2);font-weight:950;margin:0;line-height:1.3}
 .subtitle-overlay{position:absolute;inset-inline:4%;bottom:11%;z-index:5;display:flex;justify-content:center;text-align:center;pointer-events:none}
 .subtitle-overlay[data-position="top"]{top:8%;bottom:auto}
 .subtitle-overlay[data-position="middle"]{top:50%;bottom:auto;transform:translateY(-50%)}
-.subtitle-overlay span{max-width:94%;white-space:pre-line;padding:.16em .55em;border-radius:.35em;background:rgba(0,0,0,.72);color:#fff;line-height:1.55;font-weight:700;font-size:16px;font-size:calc(2.3cqw * var(--sub-scale,1))}
+.subtitle-overlay span{max-width:94%;white-space:pre-line;padding:.16em .55em;border-radius:.35em;background:rgba(0,0,0,.72);color:#fff;line-height:1.55;font-weight:700;font-size:16px;font-size:calc(clamp(13px,2.6cqw,34px) * var(--sub-scale,1))}
 .subtitle-overlay[hidden]{display:none}
 .player-actions{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.75rem;margin-top:1rem}
 .player-actions .group{display:flex;flex-wrap:wrap;gap:.5rem}
@@ -171,8 +171,8 @@ footer{border-top:1px solid rgba(165,173,176,.16);background:var(--ink);padding:
 @media(max-width:64em){.navlinks{gap:1.25rem}}
 @media(max-width:48em){.navlinks{display:none}.hint{display:none}.subtitle-overlay{bottom:13%}}
 @container(max-width:40em){.player-actions .btn{flex:1 1 100%}.sub-grid{grid-template-columns:1fr}}
-@container(max-width:35em){.dl-row{flex-direction:column;align-items:stretch}.dl-row .btn{width:100%}.dl-height{width:auto}}
-@media(max-width:40em){.dl-height{width:auto}.sub-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@container(max-width:33em){.dl-row{flex-direction:column;align-items:stretch}.dl-row .btn{width:100%}.dl-height{width:auto}}
+@media(max-width:40em){.dl-height{width:auto}.sub-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.player-actions .btn{flex:1 1 100%}}
 @media(max-width:32.5em){.hero-actions .btn{flex:1 1 100%}.quality{width:100%}.qbtn{flex:1 1 0}.sub-grid{grid-template-columns:1fr}.subtitle-overlay{inset-inline:3%;bottom:15%}.subtitle-overlay span{max-width:100%}}
 @media(max-width:30em){.logo-mark{width:2.1rem;height:2.1rem}.badges li{font-size:.75rem;padding:.35rem .65rem}.eyebrow{font-size:.85rem}.part{flex-direction:column;align-items:stretch}.part .btn{width:100%}}
 @media(max-width:22.5em){.card{padding:16px}.dl-row{padding:1rem}h1{font-size:2.9rem}}
@@ -218,7 +218,7 @@ footer{border-top:1px solid rgba(165,173,176,.16);background:var(--ink);padding:
     <div class="hero-shade" aria-hidden="true"></div>
     <div class="hero-fade" aria-hidden="true"></div>
     <div class="wrap hero-content">
-      <div style="max-width:36rem">
+      <div>
         <p class="eyebrow fade-up" style="--d:.1s">پخش آنلاین نمونه و دانلود رایگان</p>
         <h1 class="fade-up" style="--d:.22s">Avengers<br><span class="fire">Doomsday</span></h1>
         <p class="lead fade-up" style="--d:.38s">انتقام‌جویان در برابر دکتر دوم؛ تهدیدی که سرنوشت همه‌چیز را تغییر می‌دهد. ۱۵ دقیقه اول را آنلاین با زیرنویس فارسی زنده ببینید و نسخه کامل را با بالاترین کیفیت دانلود کنید.</p>
