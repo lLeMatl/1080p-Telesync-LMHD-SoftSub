@@ -1,0 +1,44 @@
+name: Put V7 film on main (Git LFS)
+
+# Launched by a token in the HEAD commit message:
+#   [v7:main] : download the verified V7 release parts, LFS-track them,
+#               remove README + all tooling from the tree, commit and
+#               push to this branch — so merging to main leaves ONLY
+#               the V7 film (3 parts) on main.
+
+on:
+  push:
+    branches:
+      - "arena/**"
+    paths:
+      - ".github/workflows/v7-on-main.yml"
+      - "scripts/v7-on-main.sh"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: v7-on-main-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  put-film:
+    name: Put V7 film via Git LFS
+    if: ${{ contains(github.event.head_commit.message, '[v7:main]') || github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download V7 film and commit it via LFS (only film remains)
+        env:
+          BRANCH_NAME: ${{ github.ref_name }}
+        run: bash scripts/v7-on-main.sh put-film
+      - name: Summary
+        if: ${{ !cancelled() }}
+        run: |
+          {
+            echo "## V7 film committed via LFS on ${{ github.ref_name }}"
+            echo ""
+            git ls-tree -r --name-only HEAD || true
+          } >> "$GITHUB_STEP_SUMMARY" || true
