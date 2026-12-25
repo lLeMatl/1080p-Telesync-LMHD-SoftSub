@@ -1,5 +1,24 @@
 # 1080p-Telesync-LMHD-SoftSub
 
+## V7 — consolidated final release (Latest)
+
+Everything merged into one definitive version — the file to download:
+
+- **Size reduced:** 7.70 GB HEVC → **4.02 GB** SVT-AV1 (preset 4, CRF 15, VMAF 97.01)
+- **Subtitle synced + cleaned:** drift correction `×1.001067 − 1192 ms`
+  (residual ≈ 0), 12 credit/ad cues removed
+- **Audio improved:** loudness −44.07 → **−14.02 LUFS**, true peak −1.32 dBTP
+- **A/V sync verified:** flawless frame timing (0 gaps in 508,983 frames),
+  sync preserved within ~1 ms — no shift needed
+
+The film parts are bit-identical to `av1-audiofix-51760797436` (hash-verified),
+republished as V7 with [`V7-REPORT.md`](https://github.com/lLeMatl/1080p-Telesync-LMHD-SoftSub/releases/tag/v7)
+documenting the full chain. (A further size-reduction test was abandoned at
+the user's request and is not included.)
+
+- Release: https://github.com/lLeMatl/1080p-Telesync-LMHD-SoftSub/releases/tag/v7
+- Assets: film in 3 parts + `V7-REPORT.md` + `sha256.txt` / `sha256-parts.txt`
+
 ## Picture timing & A/V sync QC — verified, no correction needed
 
 The current film (below) was measured for frame lag/judder/dropped or
@@ -33,7 +52,7 @@ known-offset tests). Findings:
 Pipeline: `.github/workflows/avq-fix.yml` + `scripts/avq-fix.sh`,
 `scripts/avq_analyze.py` (measurement runs linked from issues #13–#17).
 
-## AV1 version with synced subtitle + enhanced audio (Latest)
+## AV1 version with synced subtitle + enhanced audio
 
 Same film as below with the subtitle additionally **loudness-normalized and
 re-encoded** (video and subtitle streams copied untouched — subtitle stream
