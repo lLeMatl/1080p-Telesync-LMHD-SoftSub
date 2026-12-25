@@ -268,6 +268,7 @@ footer{border-top:1px solid rgba(165,173,176,.16);background:var(--ink);padding:
         <div class="video-wrap" id="videoWrap" dir="ltr">
           <video id="player" controls playsinline preload="none" poster="assets/hero.webp" aria-label="نمونه آنلاین ۱۵ دقیقه اول فیلم Avengers: Doomsday">
             <source id="videoSource" src="https://github.com/lLeMatl/1080p-Telesync-LMHD-SoftSub/releases/download/sample-v1/Avengers.Doomsday.2026.SAMPLE.15min.720p.H264.AAC.MarvelVerse.mp4" type="video/mp4">
+            <track id="nativeFaTrack" kind="subtitles" srclang="fa" label="فارسی" src="assets/subtitles/Avengers.Doomsday.2026.Farsi.vtt?v=1761" default>
             مرورگر شما پخش ویدیو را پشتیبانی نمی‌کند. برای تماشای کامل، فایل دانلودی را از بخش دانلود بگیرید.
           </video>
           <button type="button" class="play-overlay" id="playOverlay" aria-label="پخش نمونه فیلم">
@@ -391,8 +392,8 @@ footer{border-top:1px solid rgba(165,173,176,.16);background:var(--ink);padding:
             <summary>زیرنویس فارسی و لینک جایگزین گیت‌هاب</summary>
             <div class="step"><b>حالت ۱: چسبیده داخل فایل</b><p>در MKV کامل، زیرنویس فارسی داخل فایل است (SoftSub) و از منوی Subtitle پلیر قابل انتخاب یا خاموش‌کردن است؛ روی تصویر سوخته نشده. رنگ و اندازه در این حالت توسط پلیر تنظیم می‌شود.</p></div>
             <div class="step"><b>حالت ۲: غیرچسبیده (فایل جدا)</b><p>زیرنویس کامل فیلم را دانلود کنید و در پلیر باز کنید، یا کنار فایل ویدیو با نام پایه یکسان بگذارید:</p></div>
-            <div class="part"><div><b>SRT فارسی (۱۵۳۴ بخش)</b><small>مناسب VLC، MPC-HC و Kodi</small></div><a class="btn btn-ghost btn-sm" href="assets/subtitles/Avengers.Doomsday.2026.Farsi.srt" download>دانلود SRT</a></div>
-            <div class="part"><div><b>WebVTT فارسی (۱۵۳۴ بخش)</b><small>همان زیرنویس زنده نمونه، برای کل فیلم</small></div><a class="btn btn-ghost btn-sm" href="assets/subtitles/Avengers.Doomsday.2026.Farsi.vtt" download>دانلود VTT</a></div>
+            <div class="part"><div><b>SRT فارسی (۱۷۶۱ بخش)</b><small>مناسب VLC، MPC-HC و Kodi</small></div><a class="btn btn-ghost btn-sm" href="assets/subtitles/Avengers.Doomsday.2026.Farsi.srt" download>دانلود SRT</a></div>
+            <div class="part"><div><b>WebVTT فارسی (۱۷۶۱ بخش)</b><small>همان زیرنویس زنده نمونه، برای کل فیلم</small></div><a class="btn btn-ghost btn-sm" href="assets/subtitles/Avengers.Doomsday.2026.Farsi.vtt" download>دانلود VTT</a></div>
             <div class="step"><b>لینک جایگزین گیت‌هاب (سه پارت)</b><p>اگر دانلود از گوگل درایو برایتان سخت بود، همان فایل کامل از گیت‌هاب به‌صورت سه پارت است؛ هر سه را در یک پوشه بچسبانید:</p><code>cat *.part000 *.part001 *.part002 &gt; film.mkv</code></div>
             <div class="part"><div><b>part000</b><small>حدود ۱٫۷۶ گیگابایت</small></div><a class="btn btn-ghost btn-sm" href="https://github.com/lLeMatl/1080p-Telesync-LMHD-SoftSub/releases/download/v7/Avengers.Doomsday.2026.1080p.WEB-DL.LMHD.SoftSub.MarvelVerse.AV1.mkv.part000" rel="noreferrer">دانلود</a></div>
             <div class="part"><div><b>part001</b><small>حدود ۱٫۷۶ گیگابایت</small></div><a class="btn btn-ghost btn-sm" href="https://github.com/lLeMatl/1080p-Telesync-LMHD-SoftSub/releases/download/v7/Avengers.Doomsday.2026.1080p.WEB-DL.LMHD.SoftSub.MarvelVerse.AV1.mkv.part001" rel="noreferrer">دانلود</a></div>
@@ -568,7 +569,7 @@ footer{border-top:1px solid rgba(165,173,176,.16);background:var(--ink);padding:
   });
 
   /* ---------- Live subtitles (same-origin WebVTT) ---------- */
-  var vttUrl = "assets/subtitles/Avengers.Doomsday.2026.Farsi.vtt";
+  var vttUrl = "assets/subtitles/Avengers.Doomsday.2026.Farsi.vtt?v=1761";
   var controls = {
     enabled: document.getElementById("subEnabled"),
     color: document.getElementById("subColor"),
@@ -649,12 +650,22 @@ footer{border-top:1px solid rgba(165,173,176,.16);background:var(--ink);padding:
     if (idx < 0) { overlay.hidden = true; cueText.textContent = ""; }
     else { cueText.textContent = cues[idx].text; overlay.hidden = false; }
   }
+  function setNativeTrack(mode){
+    try {
+      var el = document.getElementById("nativeFaTrack");
+      var t = (el && el.track) ? el.track : (video.textTracks && video.textTracks[0]);
+      if (t) t.mode = mode;
+    } catch(e) {}
+  }
   function enableNativeTrack(){
-    var track = document.createElement("track");
-    track.kind = "subtitles"; track.label = "فارسی"; track.srclang = "fa"; track.src = vttUrl; track.default = true;
-    video.appendChild(track);
-    try { track.track.mode = "showing"; } catch(e) {}
-    statusEl.textContent = "پنل تنظیمات در این مرورگر در دسترس نیست؛ زیرنویس داخلی مرورگر فعال شد.";
+    if (!document.getElementById("nativeFaTrack")) {
+      var track = document.createElement("track");
+      track.id = "nativeFaTrack";
+      track.kind = "subtitles"; track.label = "فارسی"; track.srclang = "fa"; track.src = vttUrl; track.default = true;
+      video.appendChild(track);
+    }
+    setNativeTrack("showing");
+    statusEl.textContent = "پنل تنظیمات در این مرورگر در دسترس نیست؛ زیرنویس داخلی مرورگر فعال شد و مستقیم روی همین صفحه نمایش داده می‌شود (بدون دانلود).";
   }
   function loadSubtitles(){
     if (!window.fetch) { enableNativeTrack(); return; }
@@ -664,6 +675,7 @@ footer{border-top:1px solid rgba(165,173,176,.16);background:var(--ink);padding:
     }).then(function(text){
       cues = parseVTT(text);
       if (!cues.length) throw new Error("empty cues");
+      setNativeTrack("hidden");
       statusEl.textContent = "زیرنویس زنده بارگذاری شد (" + faNum(cues.length) + " بخش، همگام با نمونه). رنگ، اندازه، پس‌زمینه و جای آن را از همین پنل تنظیم کنید.";
       applySettings();
     }).catch(enableNativeTrack);
@@ -676,6 +688,8 @@ footer{border-top:1px solid rgba(165,173,176,.16);background:var(--ink);padding:
   video.addEventListener("timeupdate", function(){ renderCue(false); });
   video.addEventListener("seeked", function(){ renderCue(true); });
   video.addEventListener("loadedmetadata", function(){ renderCue(true); });
+  video.addEventListener("playing", function(){ renderCue(true); });
+  video.addEventListener("canplay", function(){ renderCue(true); });
   video.addEventListener("ended", function(){ endedBox.classList.add("show"); overlay.hidden = true; });
 
   loadSettings();
