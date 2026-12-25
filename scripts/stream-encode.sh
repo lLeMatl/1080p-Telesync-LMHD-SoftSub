@@ -10,7 +10,10 @@ SRC="$WORK/source.mkv"
 RELDIR="$WORK/release"
 LOGDIR="$WORK/logs"
 FILM="Avengers.Doomsday.2026.1080p.WEB-DL.LMHD.SoftSub.MarvelVerse.AV1.mkv"
-EXPECTED_SHA="b6a508f67f0a4c9abf1dccf5c0443183df2a3d98f6d8294ab6e8fc50c6606477"
+
+export GH_TOKEN="${GH_TOKEN:-${GITHUB_TOKEN:-}}"
+STEP="init"
+trap 'code=$?; echo "::error title=Stream encode failed::step=${STEP} exit=${code}"; summary "FAILED during step: ${STEP} (exit ${code})"; exit "$code"' ERR
 
 mkdir -p "$RELDIR" "$LOGDIR"
 
@@ -24,6 +27,7 @@ summary() {
 parts=("$FILM.part000" "$FILM.part001" "$FILM.part002")
 expected_sizes=(1887436800 1887436800 295860755)
 
+STEP="verify part sizes"
 echo "== Verifying LFS film parts =="
 for i in 0 1 2; do
   f="${parts[$i]}"
@@ -36,16 +40,23 @@ for i in 0 1 2; do
   echo "$f  $size bytes OK"
 done
 
+STEP="assemble and verify source"
 echo "== Assembling source MKV =="
 cat "${parts[@]}" > "$SRC"
 rm -f "${parts[@]}"
 actual_sha="$(sha256sum "$SRC" | awk '{print $1}')"
 echo "source sha256=$actual_sha"
-if [ "$actual_sha" != "$EXPECTED_SHA" ]; then
+summary "- Source SHA256: $actual_sha"
+gh release download v7 --pattern sha256.txt --dir "$WORK/expected"
+EXPECTED_SHA="$(awk 'NR==1{print $1}' "$WORK/expected/sha256.txt")"
+echo "expected sha256=$EXPECTED_SHA"
+if [ -z "$EXPECTED_SHA" ] || [ "$actual_sha" != "$EXPECTED_SHA" ]; then
+  echo "::error title=Source SHA256 mismatch::actual=${actual_sha} expected=${EXPECTED_SHA}"
   echo "Source SHA256 mismatch (expected $EXPECTED_SHA)" >&2
   exit 1
 fi
 
+STEP="probe source"
 ffprobe -hide_banner -v error -show_format -show_streams "$SRC" > "$LOGDIR/ffprobe.txt" 2>&1 || true
 cat "$LOGDIR/ffprobe.txt" || true
 
@@ -55,6 +66,7 @@ echo "subtitle streams: $SUB_COUNT"
 
 encode_one() {
   local quality="$1" width="$2" height="$3" crf="$4" maxrate="$5" bufsize="$6" level="$7" audio_k="$8"
+  STEP="encode $quality"
   local out="$RELDIR/${PREFIX}.${quality}.H264.AAC.MarvelVerse.mp4"
   local log="$LOGDIR/encode-${quality}.log"
   echo "== Encoding $quality (${width}x${height}) -> $out =="
@@ -78,6 +90,7 @@ encode_one() {
   if ! "${cmd[@]}" > "$log" 2>&1; then
     echo "Encode failed for $quality; last log lines:" >&2
     tail -n 80 "$log" >&2 || true
+    echo "::error title=Encode failed $quality::$(tail -n 3 "$log" 2>/dev/null | tr '\n' ' ' | cut -c1-500)"
     exit 1
   fi
   tail -n 5 "$log" || true
@@ -88,6 +101,35 @@ encode_one() {
 
 summary "## Stream encode"
 summary ""
+
+STEP="smoke test (6 seconds)"
+SMOKE="$WORK/smoke-720.mp4"
+smoke_cmd=(
+  ffmpeg -hide_banner -y -t 6 -i "$SRC"
+  -vf "fps=30,scale=1280:720:flags=lanczos,format=yuv420p"
+  -map 0:v:0 -map 0:a:0
+)
+if [ "$SUB_COUNT" -gt 0 ]; then
+  smoke_cmd+=(-map 0:s:0)
+fi
+smoke_cmd+=(
+  -c:v libx264 -preset veryfast -tune film -profile:v high -level 4.1
+  -crf 23 -maxrate 1500k -bufsize 3000k
+  -c:a aac -b:a 160k -ac 2 -ar 48000
+)
+if [ "$SUB_COUNT" -gt 0 ]; then
+  smoke_cmd+=(-c:s mov_text -metadata:s:s:0 language=per -metadata:s:s:0 title="فارسی")
+fi
+smoke_cmd+=(-movflags +faststart "$SMOKE")
+if ! "${smoke_cmd[@]}" > "$LOGDIR/smoke.log" 2>&1; then
+  echo "::error title=Smoke test failed::$(tail -n 5 "$LOGDIR/smoke.log" 2>/dev/null | tr '\n' ' ' | cut -c1-700)"
+  tail -n 80 "$LOGDIR/smoke.log" >&2 || true
+  exit 1
+fi
+ffprobe -v error -show_entries stream=codec_type,codec_name -of csv=p=0 "$SMOKE" > "$LOGDIR/smoke-probe.txt" || true
+grep -q "video,h264" "$LOGDIR/smoke-probe.txt" && grep -q "audio,aac" "$LOGDIR/smoke-probe.txt"
+rm -f "$SMOKE"
+summary "- Smoke test: OK (H.264 video + AAC audio)"
 
 encode_one "720p" 1280 720 23 1500k 3000k 4.1 160
 encode_one "480p" 854 480 26 800k 1600k 3.1 128
