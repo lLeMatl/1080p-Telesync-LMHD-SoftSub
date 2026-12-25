@@ -3,6 +3,11 @@ name: Video check (lag + A/V sync)
 # Manual run only. The video URL is passed as an input and is masked in logs.
 # It is never written to the repository.
 on:
+  # Runs on pushes that touch this file (uses the VIDEO_URL secret),
+  # or manually with an explicit URL.
+  push:
+    paths:
+      - ".github/workflows/video-check.yml"
   workflow_dispatch:
     inputs:
       video_url:
@@ -23,8 +28,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 240
     env:
-      VIDEO_URL: ${{ inputs.video_url }}
-      CLIP_SECONDS: ${{ inputs.syncnet_clip_seconds }}
+      VIDEO_URL: ${{ inputs.video_url || secrets.VIDEO_URL }}
+      CLIP_SECONDS: ${{ inputs.syncnet_clip_seconds || '60' }}
     steps:
       - name: Mask URL
         run: echo "::add-mask::$VIDEO_URL"
