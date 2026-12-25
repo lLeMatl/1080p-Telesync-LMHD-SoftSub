@@ -77,6 +77,21 @@ git add -A -- "${parts[@]}"
 git status --short
 git commit -q -m "Join film parts into single MKV and add Persian subtitle assets"
 
+STEP="push LFS objects"
+echo "LFS objects to upload:"
+git lfs ls-files || true
+if ! git lfs push origin "HEAD:${GITHUB_REF_NAME}" > "$WORK/lfs-push.log" 2>&1; then
+  echo "::error title=LFS push failed::$(tail -n 5 "$WORK/lfs-push.log" 2>/dev/null | tr '\n' ' ' | cut -c1-800)"
+  cat "$WORK/lfs-push.log" >&2 || true
+  exit 1
+fi
+cat "$WORK/lfs-push.log" || true
+
 STEP="push to branch"
-git push origin "HEAD:${GITHUB_REF_NAME}"
+if ! git push origin "HEAD:${GITHUB_REF_NAME}" > "$WORK/git-push.log" 2>&1; then
+  echo "::error title=Git push failed::$(tail -n 5 "$WORK/git-push.log" 2>/dev/null | tr '\n' ' ' | cut -c1-800)"
+  cat "$WORK/git-push.log" >&2 || true
+  exit 1
+fi
+cat "$WORK/git-push.log" || true
 echo "Pushed joined film + subtitle assets to ${GITHUB_REF_NAME}"
