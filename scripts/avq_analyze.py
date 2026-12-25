@@ -144,6 +144,62 @@ def best_lag_interp(scores, lags):
     return float(lags[i]) + delta, float(scores[i])
 
 
+def _detrend(x, win):
+    """x minus its moving average (win samples): keeps transients only."""
+    if win <= 1 or len(x) < win:
+        return x - float(np.mean(x))
+    ker = np.ones(win, dtype=np.float64) / win
+    base = np.convolve(x.astype(np.float64), ker, mode="same")
+    return x.astype(np.float64) - base
+
+
+def pearson_lag(a, b, bin_sec=0.01, max_lag_sec=1.5, detrend_sec=2.0):
+    """Lag (ms) of b vs a via detrended Pearson correlation.
+
+    Positive = b (audio) later than a (video).  Plain cosine similarity on
+    non-negative envelopes is badly biased for dense film signals (the
+    correlation curve is almost flat, ratio ~1.0); mean-subtraction plus
+    ~2 s detrending emphasises event timing instead of bulk overlap.
+    """
+    n = min(len(a), len(b))
+    a = np.asarray(a[:n], dtype=np.float64)
+    b = np.asarray(b[:n], dtype=np.float64)
+    win = max(3, int(round(detrend_sec / bin_sec)))
+    if win % 2 == 0:
+        win += 1
+    a0 = _detrend(a, win)
+    b0 = _detrend(b, win)
+    na = float(np.sqrt(np.dot(a0, a0)))
+    nb = float(np.sqrt(np.dot(b0, b0)))
+    if na == 0 or nb == 0 or n < 10:
+        return 0.0, 0.0, 1.0
+    a0 /= na
+    b0 /= nb
+    max_lag = int(round(max_lag_sec / bin_sec))
+    # R[L] = sum_t a0[t] * b0[t+L]  ->  via FFT cross-correlation
+    nf = 1 << int(np.ceil(np.log2(2 * n)))
+    fa = np.fft.rfft(a0, nf)
+    fb = np.fft.rfft(b0, nf)
+    corr_full = np.fft.irfft(np.conj(fa) * fb, nf)  # corr_full[L] = sum a0[t] b0[t+L] (circular, |L|<<n)
+    lags = np.arange(-max_lag, max_lag + 1)
+    scores = np.array([corr_full[L % nf] for L in lags])
+    i = int(np.argmax(scores))
+    delta = 0.0
+    if 0 < i < len(scores) - 1:
+        aa, bb, cc = float(scores[i - 1]), float(scores[i]), float(scores[i + 1])
+        denom = aa - 2 * bb + cc
+        if denom != 0:
+            delta = float(np.clip(0.5 * (aa - cc) / denom, -1.0, 1.0))
+    lag_ms = (float(lags[i]) + delta) * bin_sec * 1000.0
+    excl = int(round(0.25 / bin_sec))
+    second = 0.0
+    for j, s in enumerate(scores):
+        if abs(int(lags[j]) - int(lags[i])) > excl:
+            second = max(second, float(s))
+    ratio = (float(scores[i]) / second) if second > 0 else float("inf")
+    return lag_ms, float(scores[i]), ratio
+
+
 def window_lag(flash_grid, flux_slice, bin_sec=0.01, max_lag_sec=1.5):
     """Lag (ms) of flux vs flash. Positive = audio (flux) LATER than video."""
     max_lag = int(round(max_lag_sec / bin_sec))
@@ -251,8 +307,8 @@ def cmd_avsync(args):
         i0 = int(t0 / bin_sec)
         flux_slice = flux[i0:i0 + len(flash_grid)]
         m = min(len(flash_grid), len(flux_slice))
-        f_lag, f_sc, f_r = window_lag(flash_grid[:m], flux_slice[:m], bin_sec)
-        m_lag, m_sc, m_r = window_lag(mot_grid[:m], flux_slice[:m], bin_sec)
+        f_lag, f_sc, f_r = pearson_lag(flash_grid[:m], flux_slice[:m], bin_sec)
+        m_lag, m_sc, m_r = pearson_lag(mot_grid[:m], flux_slice[:m], bin_sec)
         # coarse gross-offset check: 100 ms motion-energy vs audio envelope,
         # heavily smoothed, +-2 s search
         fpb = max(1, int(round(fps_guess * 0.1)))
@@ -263,7 +319,8 @@ def cmd_avsync(args):
         mm100 = min(len(mot100), len(rms_slice))
         mot_s = normalize_clip(smooth(mot100[:mm100], 5), 10, 90)
         rms_s = normalize_clip(smooth(rms_slice[:mm100], 5), 10, 90)
-        c_lag, c_sc, c_r = window_lag(mot_s, rms_s, bin_sec=0.1, max_lag_sec=2.0)
+        c_lag, c_sc, c_r = pearson_lag(mot100[:mm100], rms_slice[:mm100],
+                                       bin_sec=0.1, max_lag_sec=2.0)
         results.append((t0 + win / 2, f_lag, f_sc, f_r, m_lag, m_sc, m_r,
                         c_lag, c_sc, c_r))
         print(f"window @{t0:.0f}s: flash lag {f_lag:+.1f} ms (score {f_sc:.4f}, "
