@@ -1,0 +1,130 @@
+name: Video check (lag + A/V sync)
+
+# Manual run only. The video URL is passed as an input and is masked in logs.
+# It is never written to the repository.
+on:
+  workflow_dispatch:
+    inputs:
+      video_url:
+        description: "Direct download URL of the video file"
+        required: true
+        type: string
+      syncnet_clip_seconds:
+        description: "Length of the clip used for SyncNet (seconds)"
+        required: false
+        default: "60"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    env:
+      VIDEO_URL: ${{ inputs.video_url }}
+      CLIP_SECONDS: ${{ inputs.syncnet_clip_seconds }}
+    steps:
+      - name: Mask URL
+        run: echo "::add-mask::$VIDEO_URL"
+
+      - uses: actions/checkout@v4
+
+      - name: Check FFmpeg
+        run: |
+          if ! command -v ffprobe >/dev/null; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+          fi
+          ffmpeg -version | head -1
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+
+      - name: Install analysis deps
+        run: python -m pip install -q numpy
+
+      - name: Download video
+        run: |
+          curl -L --fail --retry 5 --retry-delay 10 --retry-all-errors \
+            -o "$RUNNER_TEMP/input.mkv" "$VIDEO_URL"
+          ls -lh "$RUNNER_TEMP/input.mkv"
+
+      - name: Lag and A/V sync analysis (FFmpeg)
+        run: |
+          python scripts/check_video.py "$RUNNER_TEMP/input.mkv" "$RUNNER_TEMP/report.md"
+
+      - name: Publish summary
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/report.md" ]; then cat "$RUNNER_TEMP/report.md" >> "$GITHUB_STEP_SUMMARY"; fi
+
+      - name: Prepare SyncNet clip
+        id: clip
+        run: |
+          DUR=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$RUNNER_TEMP/input.mkv")
+          START=$(python3 -c "print(max(0, float('$DUR')/2 - float('$CLIP_SECONDS')/2))")
+          ffmpeg -hide_banner -v error -ss "$START" -i "$RUNNER_TEMP/input.mkv" -t "$CLIP_SECONDS" \
+            -map 0:v:0 -map 0:a:0 -c:v libx264 -preset veryfast -crf 18 -r 25 -vf scale=-2:360 \
+            -c:a pcm_s16le -ar 16000 -ac 1 "$RUNNER_TEMP/clip.mp4"
+          ls -lh "$RUNNER_TEMP/clip.mp4"
+
+      # ---- SyncNet (lip sync). Best effort: depends on model downloads from
+      # robots.ox.ac.uk and on pinned deps. A failure here does not fail the job.
+      - name: Set up Python 3.10 for SyncNet
+        if: always()
+        continue-on-error: true
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+
+      - name: Install SyncNet
+        if: always()
+        continue-on-error: true
+        run: |
+          git clone --depth 1 https://github.com/joonson/syncnet_python.git "$RUNNER_TEMP/syncnet"
+          cd "$RUNNER_TEMP/syncnet"
+          sh download_model.sh
+          python -m pip install -q torch==2.5.1 torchvision==0.20.1 \
+            --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install -q numpy scipy tqdm python_speech_features==0.6 \
+            scenedetect==0.6.7.1 opencv-contrib-python-headless==4.13.0.92
+
+      - name: Run SyncNet
+        if: always()
+        continue-on-error: true
+        run: |
+          cd "$RUNNER_TEMP/syncnet"
+          DATA="$RUNNER_TEMP/syncnet_data"
+          python run_pipeline.py --videofile "$RUNNER_TEMP/clip.mp4" --reference clip --data_dir "$DATA"
+          python run_syncnet.py --videofile "$RUNNER_TEMP/clip.mp4" --reference clip --data_dir "$DATA" 2>&1 | tee "$RUNNER_TEMP/syncnet.log"
+
+      - name: SyncNet summary
+        if: always()
+        run: |
+          {
+            echo "## SyncNet (لب و صدای گفتار)"
+            echo ""
+            if [ -f "$RUNNER_TEMP/syncnet.log" ] && grep -q "AV offset" "$RUNNER_TEMP/syncnet.log"; then
+              OFF=$(grep "AV offset" "$RUNNER_TEMP/syncnet.log" | tail -1 | grep -oE -- '-?[0-9]+' | tail -1)
+              CONF=$(grep "Confidence" "$RUNNER_TEMP/syncnet.log" | tail -1 | grep -oE '[0-9]+\.[0-9]+' | tail -1)
+              MS=$(( OFF * 40 ))
+              echo "- AV offset (خام SyncNet): \`$OFF\` فریم (هر فریم ≈ 40 ms)"
+              echo "- Confidence: \`$CONF\`"
+              echo "- تفسیر: در SyncNet مقدار مثبت یعنی صدا *جلوتر* از تصویر است؛ مقدار ≈ ${MS} ms."
+              echo "- Confidence بالاتر از حدود ۵ معمولاً نشانه تطابق معتبر است."
+            else
+              echo "SyncNet اجرا نشد یا نتیجه‌ای تولید نکرد (لاگ مرحله‌های SyncNet را ببینید)."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: video-check-report
+          path: |
+            ${{ runner.temp }}/report.md
+            ${{ runner.temp }}/syncnet.log
+          if-no-files-found: ignore
+          retention-days: 14
