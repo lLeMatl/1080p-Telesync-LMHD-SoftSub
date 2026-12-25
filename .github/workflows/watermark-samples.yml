@@ -1,0 +1,54 @@
+name: Watermark samples
+
+# Burns a small glassy "Marvel Verse" watermark (top-left) into the
+# 15-minute sample videos and publishes them as the sample-v2 release.
+# The full film file in Drive is never touched.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  watermark:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Download sample-v1 assets
+        run: |
+          mkdir -p /tmp/wmsrc
+          cd /tmp/wmsrc
+          for q in 720p 480p 360p; do
+            curl -fsSL -o "sample-$q.mp4" "https://github.com/lLeMatl/1080p-Telesync-LMHD-SoftSub/releases/download/sample-v1/Avengers.Doomsday.2026.SAMPLE.15min.$q.H264.AAC.MarvelVerse.mp4"
+          done
+          ls -lh
+
+      - name: Burn watermark (top-left, glassy box)
+        run: |
+          mkdir -p /tmp/wmout
+          FONT=/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf
+          [ -f "$FONT" ] || FONT=$(find /usr/share/fonts -name 'DejaVuSans*.ttf' | head -n 1)
+          echo "font: $FONT"
+          for q in 720p 480p 360p; do
+            h=$(ffprobe -v error -select_streams v:0 -show_entries stream=height -of csv=p=0 "/tmp/wmsrc/sample-$q.mp4")
+            fs=$(( h * 5 / 100 ))
+            bw=$(( h / 36 ))
+            echo "== $q height=$h fontsize=$fs boxborderw=$bw"
+            ffmpeg -y -v error -stats -i "/tmp/wmsrc/sample-$q.mp4" \
+              -vf "drawtext=fontfile=$FONT:text='Marvel Verse':fontsize=$fs:fontcolor=white@0.85:box=1:boxcolor=black@0.30:boxborderw=$bw:x=18:y=18" \
+              -c:v libx264 -preset veryfast -crf 20 -c:a copy \
+              "/tmp/wmout/Avengers.Doomsday.2026.SAMPLE.15min.$q.H264.AAC.MarvelVerse.mp4"
+          done
+          ls -lh /tmp/wmout
+
+      - name: Publish sample-v2 release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release delete sample-v2 --yes --cleanup-tag --repo "$GITHUB_REPOSITORY" || true
+          gh release create sample-v2 --repo "$GITHUB_REPOSITORY" \
+            --title "Sample v2 (watermarked)" \
+            --notes "15-minute samples with a small glassy Marvel Verse watermark at top-left, burned into the video. Audio unchanged. Source: sample-v1." \
+            /tmp/wmout/Avengers.Doomsday.2026.SAMPLE.15min.720p.H264.AAC.MarvelVerse.mp4 \
+            /tmp/wmout/Avengers.Doomsday.2026.SAMPLE.15min.480p.H264.AAC.MarvelVerse.mp4 \
+            /tmp/wmout/Avengers.Doomsday.2026.SAMPLE.15min.360p.H264.AAC.MarvelVerse.mp4
