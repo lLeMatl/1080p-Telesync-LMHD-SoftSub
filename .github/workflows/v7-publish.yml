@@ -1,0 +1,97 @@
+name: Publish consolidated V7 release
+
+# Launched by a token in the HEAD commit message:
+#   [v7:publish] : download the verified final film parts from
+#                  av1-audiofix-51760797436, hash-verify, and publish
+#                  them as the consolidated release "v7" (AV1 compressed
+#                  + subtitle synced/cleaned + audio enhanced +
+#                  A/V sync verified) with V7-REPORT.md.
+
+on:
+  push:
+    branches:
+      - main
+      - "arena/**"
+    paths:
+      - ".github/workflows/v7-publish.yml"
+      - "scripts/v7-publish.sh"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Pipeline mode"
+        required: true
+        default: "publish"
+        type: choice
+        options:
+          - publish
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: v7-publish-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  route:
+    name: Determine mode
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      mode: ${{ steps.mode.outputs.mode }}
+    steps:
+      - name: Mode from dispatch input or commit-message token
+        id: mode
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_MODE: ${{ inputs.mode }}
+          HEAD_COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
+        run: |
+          mode="none"
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ -n "$INPUT_MODE" ]; then
+            mode="$INPUT_MODE"
+          else
+            case "$HEAD_COMMIT_MESSAGE" in
+              *"[v7:publish]"*) mode="publish" ;;
+            esac
+          fi
+          echo "mode=$mode" >> "$GITHUB_OUTPUT"
+          echo "V7 publish mode: $mode" >> "$GITHUB_STEP_SUMMARY"
+
+  publish:
+    name: Publish V7 release
+    needs: route
+    if: ${{ needs.route.outputs.mode == 'publish' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download final film parts + verify hash
+        run: bash scripts/v7-publish.sh download-parts
+      - name: Write V7 report
+        run: bash scripts/v7-publish.sh write-report
+      - name: Upload backup artifact (before publish, for safety)
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: V7-film-backup
+          path: |
+            *AV1.mkv.part*
+            V7-REPORT.md
+          if-no-files-found: warn
+          retention-days: 7
+          compression-level: 0
+      - name: Publish GitHub Release v7
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: bash scripts/v7-publish.sh publish
+      - name: Summary
+        if: ${{ !cancelled() }}
+        run: |
+          {
+            echo "## V7 published"
+            echo ""
+            cat release-url.txt 2>/dev/null || echo "(no release url)"
+          } >> "$GITHUB_STEP_SUMMARY" || true
