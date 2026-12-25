@@ -218,5 +218,15 @@ jobs:
             cat REPORT.md
             echo ""
             echo "Release:"
-            cat release-url.txt
+            cat release-url.txt 2>/dev/null || echo "(no release published)"
           } >> "$GITHUB_STEP_SUMMARY" || true
+      - name: Publish diagnostic issue (full report)
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if [ -f REPORT.md ]; then
+            gh issue create --title "Subtitle fix report (run ${{ github.run_id }})" --body-file REPORT.md
+          fi
