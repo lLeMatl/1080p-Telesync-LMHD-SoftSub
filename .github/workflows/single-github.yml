@@ -1,0 +1,80 @@
+name: Make single-file GitHub release asset (trim audio bitrate)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  single:
+    name: Join parts and fit under GitHub 2GiB asset cap
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Install ffmpeg
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+          ffmpeg -hide_banner -version | head -n 1
+
+      - name: Download parts, join, trim audio bitrate only (video copy)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          mkdir -p /tmp/work && cd /tmp/work
+          gh release download v9-final --repo "$GITHUB_REPOSITORY" --dir .
+          ls -lh
+          cat *.part* > joined.mkv
+          SIZE=$(stat -c%s joined.mkv)
+          DUR=$(ffprobe -v error -show_entries format=duration -of csv=p=0 joined.mkv)
+          DURI=${DUR%.*}
+          CH=$(ffprobe -v error -select_streams a:0 -show_entries stream=channels -of csv=p=0 joined.mkv)
+          CAP=2147483648
+          TARGET=$((CAP - 15000000))
+          NEED=$((SIZE - TARGET))
+          MINAB=192
+          if [ "$CH" -ge 6 ]; then MINAB=288; fi
+          if [ "$NEED" -le 0 ]; then AB=320; else
+            RED=$(( (NEED * 8) / DURI / 1000 + 16 ))
+            AB=$(( 320 - RED ))
+            AB=$(( (AB / 16) * 16 ))
+          fi
+          if [ "$AB" -lt "$MINAB" ]; then AB=$MINAB; fi
+          if [ "$AB" -gt 320 ]; then AB=320; fi
+          echo "::notice title=fit-params::size=$SIZE duration=$DUR channels=$CH first_ab=${AB}k"
+          OUT="Avengers.Doomsday.2026.1080p.AV1.MarvelVerse.Final.mkv"
+          while true; do
+            ffmpeg -y -v error -i joined.mkv -map 0 -c:v copy -c:s copy -c:a aac -b:a ${AB}k -ar 48000 "$OUT"
+            SZ=$(stat -c%s "$OUT")
+            echo "::notice title=fit-try::audio_bitrate=${AB}k size=$SZ"
+            if [ "$SZ" -lt "$CAP" ]; then break; fi
+            AB=$((AB - 32))
+            if [ "$AB" -lt "$MINAB" ]; then echo "Cannot fit under cap without going below ${MINAB}k audio"; exit 1; fi
+          done
+          ls -lh "$OUT"
+          stat -c%s "$OUT"
+          echo "::notice title=single-ready::name=$OUT size=$SZ audio_bitrate=${AB}k"
+
+      - name: Verify single file (no content damage)
+        run: |
+          set -e
+          cd /tmp/work
+          ffprobe -v error -show_entries stream=codec_type,codec_name,width,height,sample_rate,channels -show_entries format=duration,size -of default=noprint_wrappers=1 Avengers.Doomsday.2026.1080p.AV1.MarvelVerse.Final.mkv
+          D1=$(ffprobe -v error -show_entries format=duration -of csv=p=0 joined.mkv)
+          D2=$(ffprobe -v error -show_entries format=duration -of csv=p=0 Avengers.Doomsday.2026.1080p.AV1.MarvelVerse.Final.mkv)
+          echo "joined_duration=$D1 single_duration=$D2"
+          python3 -c "import sys; d=abs(float('$D1')-float('$D2')); print(f'duration_diff={d:.3f}'); sys.exit(0 if d<3 else 1)"
+          SZ=$(stat -c%s Avengers.Doomsday.2026.1080p.AV1.MarvelVerse.Final.mkv)
+          echo "::notice title=verify-size::size=$SZ cap=2147483648 fits=$([ "$SZ" -lt 2147483648 ] && echo yes || echo NO)"
+          [ "$SZ" -lt 2147483648 ]
+
+      - name: Upload single asset to release v9-final
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          cd /tmp/work
+          gh release upload v9-final Avengers.Doomsday.2026.1080p.AV1.MarvelVerse.Final.mkv --repo "$GITHUB_REPOSITORY" --clobber
+          echo "::notice title=uploaded::single mkv uploaded to release v9-final"
