@@ -96,15 +96,20 @@ jobs:
           {
             echo "# Subtitle analysis (run ${{ github.run_id }})"
             echo ""
-            cat INSPECT-CUES.md
+            cat INSPECT-CUES.md 2>/dev/null || echo "(INSPECT-CUES.md missing)"
             echo ""
-            cat INSPECT-CREDITS.md
+            cat INSPECT-CREDITS.md 2>/dev/null || echo "(INSPECT-CREDITS.md missing)"
             echo ""
-            cat SYNC-REPORT.md
+            cat SYNC-REPORT.md 2>/dev/null || echo "(SYNC-REPORT.md missing - analyzer failed, see log below)"
             echo ""
             echo '## sync.env'
             echo '```'
-            cat sync.env
+            cat sync.env 2>/dev/null || echo "(sync.env missing)"
+            echo '```'
+            echo ""
+            echo '## Analyzer log (stdout/stderr)'
+            echo '```'
+            cat analyze.log 2>/dev/null || echo "(analyze.log missing)"
             echo '```'
           } > ANALYSIS-REPORT.md || true
           cat ANALYSIS-REPORT.md || true
@@ -135,6 +140,7 @@ jobs:
             INSPECT-CREDITS.md
             SYNC-REPORT.md
             sync.env
+            analyze.log
             film-probe-summary.txt
           if-no-files-found: warn
           retention-days: 7
@@ -157,6 +163,8 @@ jobs:
         run: bash scripts/subtitle-sync.sh analyze
       - name: Clean credits and apply measured retiming
         run: bash scripts/subtitle-sync.sh apply
+      - name: Verify cleaned subtitle sync (residual must be ~0)
+        run: bash scripts/subtitle-sync.sh verify-sync
       - name: Remux film with cleaned subtitle (stream copy)
         run: bash scripts/subtitle-sync.sh remux
       - name: Verify final film (probe, subtitle round-trip, decode)

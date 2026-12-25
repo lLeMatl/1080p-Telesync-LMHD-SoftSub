@@ -22,14 +22,21 @@ import numpy as np
 import pysubs2
 
 
+def _ms(v):
+    """pysubs2 times are int milliseconds; tolerate timedelta across versions."""
+    if hasattr(v, "total_seconds"):
+        return int(round(v.total_seconds() * 1000))
+    return int(v)
+
+
 def load_subtitle_activity(path, duration_sec, bin_sec):
     subs = pysubs2.load(path)
     n = int(np.ceil(duration_sec / bin_sec))
-    act = np.zeros(n, dtype=np.float64)
+    act = np.zeros(n, dtype=np.float32)
     cues = []
     for ev in subs.events:
-        start = ev.start / 1000.0  # pysubs2 stores ms as timedelta-like int
-        end = ev.end / 1000.0
+        start = _ms(ev.start) / 1000.0
+        end = _ms(ev.end) / 1000.0
         cues.append((start, end, ev.text))
         i0 = max(0, int(start / bin_sec))
         i1 = min(n, int(np.ceil(end / bin_sec)))
@@ -42,13 +49,13 @@ def rms_envelope(samples_f32, sr, bin_sec):
     spb = int(round(sr * bin_sec))
     n = len(samples_f32) // spb
     trimmed = samples_f32[: n * spb].reshape(n, spb)
-    return np.sqrt(np.mean(trimmed.astype(np.float64) ** 2, axis=1))
+    return np.sqrt(np.mean(trimmed * trimmed, axis=1))
 
 
 def smooth(x, win):
     if win <= 1:
         return x
-    kernel = np.ones(win, dtype=np.float64) / win
+    kernel = np.ones(win, dtype=x.dtype) / win
     return np.convolve(x, kernel, mode="same")
 
 
@@ -67,6 +74,9 @@ def best_lag(env, sub, lag_lo, lag_hi):
         else:
             e = env[-lag:]
             s = sub[: n + lag]
+        if len(e) != len(s):  # defensive: tracks may differ by a bin
+            L = min(len(e), len(s))
+            e, s = e[:L], s[:L]
         denom = np.sqrt(np.dot(e, e) * np.dot(s, s))
         score = float(np.dot(e, s) / denom) if denom > 0 else 0.0
         scores[lag] = score
@@ -80,10 +90,10 @@ def best_lag(env, sub, lag_lo, lag_hi):
     return best_lag_v, best_score, second
 
 
-def analyse_segment(env, sub, bin_sec, coarse_range_sec=30.0):
+def analyse_segment(env, sub, bin_sec, coarse_range_sec=180.0):
     """Return (offset_ms, score, second_score) for one time segment."""
     # never search a lag that is a large fraction of the segment itself
-    seg_sec = len(env) * bin_sec
+    seg_sec = min(len(env), len(sub)) * bin_sec
     coarse_range_sec = min(coarse_range_sec, 0.15 * seg_sec)
     coarse_bin = 0.1
     # downsample the supplied (10 ms) series to 100 ms for the coarse search
@@ -92,6 +102,10 @@ def analyse_segment(env, sub, bin_sec, coarse_range_sec=30.0):
     sub_c = sub[::step]
     max_lag = int(round(coarse_range_sec / coarse_bin))
     lag_c, score_c, second_c = best_lag(env_c, sub_c, -max_lag, max_lag)
+    if abs(lag_c) >= max_lag:
+        print(f"WARNING: coarse peak at search boundary "
+              f"({lag_c * coarse_bin:+.1f}s of +-{coarse_range_sec:.0f}s range); "
+              f"true offset may exceed the search range", flush=True)
     # refine at native resolution around the coarse peak (+-0.35 s)
     centre = lag_c * step
     max_fine = int(round(0.35 / bin_sec))
@@ -110,17 +124,26 @@ def main():
 
     samples = np.fromfile(args.raw, dtype="<i2").astype(np.float32) / 32768.0
     duration = len(samples) / args.sample_rate
-    print(f"audio: {len(samples)} samples, {duration:.3f}s @ {args.sample_rate} Hz")
+    print(f"audio: {len(samples)} samples, {duration:.3f}s @ {args.sample_rate} Hz", flush=True)
 
     bin_sec = 0.01  # 10 ms native resolution
     env = smooth(rms_envelope(samples, args.sample_rate, bin_sec), 5)
+    del samples
     # robust normalisation of the envelope (music/shouts must not dominate)
     lo, hi = np.percentile(env, [10, 90])
-    env = np.clip((env - lo) / max(hi - lo, 1e-9), 0.0, 3.0)
+    env = np.clip((env - lo) / max(hi - lo, 1e-9), 0.0, 3.0).astype(np.float32)
+    print(f"envelope built: {len(env)} bins", flush=True)
 
     subs, cues, sub_act = load_subtitle_activity(args.srt, duration, bin_sec)
     sub_act = smooth(sub_act, 5)
-    print(f"subtitle cues: {len(cues)}")
+    print(f"subtitle cues: {len(cues)}", flush=True)
+
+    # envelope length uses floor(), activity uses ceil(): align before compare
+    m = min(len(env), len(sub_act))
+    if len(env) != len(sub_act):
+        print(f"aligning track lengths: envelope {len(env)} vs activity "
+              f"{len(sub_act)} -> {m} bins", flush=True)
+    env, sub_act = env[:m], sub_act[:m]
 
     g_off, g_score, g_second = analyse_segment(env, sub_act, bin_sec)
 
@@ -209,9 +232,14 @@ def main():
         f.write(f"RECOMMENDED_SCALE={rec_scale}\n")
         f.write(f"SYNC_MODEL={model}\n")
         f.write(f"SYNC_CONFIDENCE={confidence}\n")
-    print(report)
+    print(report, flush=True)
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except Exception:
+        import traceback
+        traceback.print_exc()
+        sys.exit(1)

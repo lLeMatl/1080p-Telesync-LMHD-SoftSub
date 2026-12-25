@@ -85,8 +85,8 @@ PY
 analyze() {
   log "running envelope-correlation sync analysis ..."
   python3 scripts/subtitle_analyze.py subs-original.srt audio.raw \
-    --report SYNC-REPORT.md --env-out sync.env
-  cat sync.env
+    --report SYNC-REPORT.md --env-out sync.env 2>&1 | tee analyze.log
+  cat sync.env 2>/dev/null || true
 }
 
 apply_clean() {
@@ -96,6 +96,26 @@ apply_clean() {
   python3 scripts/subtitle_apply.py subs-original.srt subs-fixed.srt \
     --shift-ms "$shift_ms" --scale "$scale" --report CLEAN-REPORT.md
   ls -lh subs-fixed.srt
+}
+
+verify_sync() {
+  log "re-measuring sync of cleaned subtitle (must be ~0 ms) ..."
+  python3 scripts/subtitle_analyze.py subs-fixed.srt audio.raw \
+    --report SYNC-VERIFY-REPORT.md --env-out sync-verify.env 2>&1 | tee sync-verify.log
+  cat sync-verify.env
+  local resid
+  resid=$(grep '^GLOBAL_OFFSET_MS=' sync-verify.env | cut -d= -f2)
+  log "residual global offset after correction: ${resid} ms"
+  # python check for sign-safe comparison
+  python3 - "$resid" <<'PY'
+import sys
+resid = int(sys.argv[1])
+if abs(resid) > 200:
+    print(f"ERROR: residual offset {resid} ms exceeds 200 ms tolerance; "
+          "refusing to publish", file=sys.stderr)
+    sys.exit(1)
+print(f"residual offset {resid} ms within tolerance")
+PY
 }
 
 remux() {
@@ -195,6 +215,10 @@ assemble_report() {
     echo "## Sync analysis (re-measured on this run)"
     echo ""
     cat SYNC-REPORT.md 2>/dev/null || echo "(sync report missing)"
+    echo ""
+    echo "## Sync verification (cleaned subtitle, must be ~0)"
+    echo ""
+    cat SYNC-VERIFY-REPORT.md 2>/dev/null || echo "(sync verification missing)"
   } > REPORT.md
   cat REPORT.md
 }
@@ -262,11 +286,12 @@ main() {
     inspect) shift; inspect "$@" ;;
     analyze) shift; analyze "$@" ;;
     apply) shift; apply_clean "$@" ;;
+    verify-sync) shift; verify_sync "$@" ;;
     remux) shift; remux "$@" ;;
     verify-final) shift; verify_final "$@" ;;
     assemble-report) shift; assemble_report "$@" ;;
     publish) shift; publish "$@" ;;
-    *) echo "usage: subtitle-sync.sh <install-tools|download-film|extract|inspect|analyze|apply|remux|verify-final|assemble-report|publish> [args]" >&2; exit 2 ;;
+    *) echo "usage: subtitle-sync.sh <install-tools|download-film|extract|inspect|analyze|apply|verify-sync|remux|verify-final|assemble-report|publish> [args]" >&2; exit 2 ;;
   esac
 }
 
