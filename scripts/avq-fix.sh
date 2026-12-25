@@ -198,6 +198,9 @@ out = [
     f"duration={a.get('duration')}",
     f"- audio_start - video_start: **{start_diff_ms:+.1f} ms** "
     f"(positive = audio stream starts later in the container)",
+    f"- old (pre-loudnorm) film audio_start - video_start: "
+    f"**{old_start_diff_ms:+.1f} ms**" if old_start_diff_ms is not None
+    else "- old (pre-loudnorm) film start offsets: (not probed)",
     "",
     read("PACKETS-REPORT.md").strip(),
     "",

@@ -97,6 +97,9 @@ def cmd_packets(args):
         f"std {std:.3f} ms, min {float(d.min()):.3f} ms, max {float(d.max()):.3f} ms",
         f"- Gaps >1.5x median: {len(gaps)}; short deltas <0.5x median: {shorts}; "
         f"zero deltas: {zeros}",
+        "- Note: Matroska timestamps are quantized to 1 ms, so frame durations "
+        "alternate 16/17 ms around the true 16.667 ms (std is quantization, "
+        "not jitter).",
         "",
         "Top gaps (time s -> gap ms):",
         "",
@@ -207,10 +210,10 @@ def cmd_avsync(args):
     chosen.sort()
     print(f"action windows (s): {[f'{c:.0f}' for c in chosen]}", flush=True)
 
-    results = []
-    fps_guess = 60.0
+    results = []  # (centre, flash_lag, flash_sc, flash_ratio, mot_lag, mot_sc, mot_ratio)
+    fps_guess = float(getattr(args, "fps", 60.0) or 60.0)
     for t0 in chosen:
-        luma = decode_luma_means(args.film, t0, win)
+        luma, motion = decode_luma_means(args.film, t0, win)
         if len(luma) < int(win * fps_guess * 0.9):
             print(f"window @{t0:.0f}s: too few frames decoded ({len(luma)})",
                   flush=True)

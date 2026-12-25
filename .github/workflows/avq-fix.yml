@@ -104,6 +104,10 @@ jobs:
         if: ${{ !cancelled() }}
         continue-on-error: true
         run: bash scripts/avq-fix.sh download-old
+      - name: Probe old film (stream start offsets)
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: bash scripts/avq-fix.sh probe-old
       - name: Extract old audio (deletes both films)
         if: ${{ !cancelled() }}
         continue-on-error: true
