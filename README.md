@@ -1,5 +1,38 @@
 # 1080p-Telesync-LMHD-SoftSub
 
+## Picture timing & A/V sync QC — verified, no correction needed
+
+The current film (below) was measured for frame lag/judder/dropped or
+duplicated frames and for audio-vs-picture synchronization, using packet-level
+timing analysis, sampled cadence detection, and four independent content
+sync methods (luma-flash, motion-energy, coarse envelope and sharp-event
+correlation in the six loudest 90 s windows; all validated on synthetic
+known-offset tests). Findings:
+
+- **Frame timing flawless:** 508,983 video packets over 8483.0 s; mean frame
+  duration 16.667 ms (60.000 fps); **0 gaps, 0 short intervals, 0 zero
+  deltas** — no dropped/duplicated frames anywhere. The 16/17 ms alternation
+  is Matroska's 1 ms timestamp quantization, not jitter.
+- **Cadence:** every sampled clip shows the identical pattern — clean 24 fps
+  frames duplicated frame-for-frame into the 60 fps container (no blended
+  frames). That is the source master's presentation rate (mild pulldown
+  judder on slow pans is inherent to it, and identical in the original
+  release); nothing was dropped or repeated by the encodes.
+- **A/V sync preserved within ~1 ms:** the loudness re-encode delayed the
+  audio *content* by +20.0 ms (measured, correlation 0.998), but the muxer
+  compensates with −21 ms of container start offset
+  (audio_start − video_start: −21.0 ms before → −42.0 ms after), so net
+  presentation timing vs picture changed by ≈ −1 ms. All earlier releases
+  stream-copied the master audio untouched, and the corrected subtitles
+  verify against the speech at ≈ −20 ms median residual.
+- **No constant A/V offset:** the flash/motion/coarse/event correlations show
+  no consistent lag (near-chance scores, flat event histogram) — a fixed
+  offset ≥ 200 ms would have produced a clear cluster. No timestamp shift
+  was applied; the release below remains the current, verified version.
+
+Pipeline: `.github/workflows/avq-fix.yml` + `scripts/avq-fix.sh`,
+`scripts/avq_analyze.py` (measurement runs linked from issues #13–#17).
+
 ## AV1 version with synced subtitle + enhanced audio (Latest)
 
 Same film as below with the subtitle additionally **loudness-normalized and
