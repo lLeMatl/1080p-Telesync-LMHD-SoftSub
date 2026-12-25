@@ -1,0 +1,46 @@
+name: Responsive check (Chromium)
+
+on:
+  push:
+    branches: [arena/0addbd68-1080p-telesync-lmhd-softsub]
+    paths:
+      - index.html
+      - scripts/responsive-check.mjs
+      - .github/workflows/responsive-check.yml
+
+permissions:
+  contents: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install Playwright + Chromium
+        run: |
+          npm install --no-save playwright
+          npx playwright install --with-deps chromium
+      - name: Run responsive check
+        env:
+          BASE_URL: http://127.0.0.1:8123
+        run: |
+          python3 -m http.server 8123 --bind 127.0.0.1 >/tmp/http.log 2>&1 &
+          sleep 2
+          node scripts/responsive-check.mjs
+      - name: Commit report back to branch
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add .responsive-check
+          if git diff --cached --quiet; then
+            echo "No report changes"
+          else
+            git commit -m "chore: chromium responsive check report [skip ci]"
+            git push
+          fi
