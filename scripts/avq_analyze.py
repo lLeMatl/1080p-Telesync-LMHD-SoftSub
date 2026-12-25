@@ -287,6 +287,7 @@ def cmd_avsync(args):
     chosen.sort()
     print(f"action windows (s): {[f'{c:.0f}' for c in chosen]}", flush=True)
 
+    event_deltas = []  # ms, audio peak minus video flash-event time
     results = []  # (centre, flash_lag, flash_sc, flash_ratio, mot_lag, mot_sc, mot_ratio)
     fps_guess = float(getattr(args, "fps", 60.0) or 60.0)
     for t0 in chosen:
@@ -327,6 +328,45 @@ def cmd_avsync(args):
               f"ratio {f_r:.2f}); motion lag {m_lag:+.1f} ms (score {m_sc:.4f}, "
               f"ratio {m_r:.2f}); coarse lag {c_lag:+.1f} ms (score {c_sc:.4f}, "
               f"ratio {c_r:.2f})", flush=True)
+        # --- sharp-event (clapperboard) check: strongest flash frames vs
+        # nearest audio-flux peak within +-1.5 s
+        if len(flash) > 10 and m > 300:
+            thr = max(float(np.percentile(flash, 99.0)),
+                      0.30 * float(np.max(flash)) if len(flash) else 0.0)
+            cand = np.where(flash >= thr)[0]
+            cand = cand[np.argsort(flash[cand])[::-1]]
+            picked = []
+            min_sep = int(fps_guess * 0.7)
+            for ci in cand:
+                if all(abs(int(ci) - p) >= min_sep for p in picked):
+                    picked.append(int(ci))
+                if len(picked) >= 40:
+                    break
+            fthr = float(np.percentile(flux_slice[:m], 90.0))
+            half = int(1.5 / bin_sec)
+            for ci in picked:
+                tv = t0 + ci / fps_guess
+                centre = int(round((tv - t0) / bin_sec))
+                lo = max(0, centre - half)
+                hi = min(m, centre + half + 1)
+                if hi - lo < 5:
+                    continue
+                seg = flux_slice[lo:hi]
+                pk = int(np.argmax(seg)) + lo
+                if float(seg[pk - lo]) < fthr:
+                    continue
+                # parabolic refinement of the flux peak
+                delta = 0.0
+                if 0 < pk < m - 1:
+                    aa, bb, cc = (float(flux_slice[pk - 1]), float(flux_slice[pk]),
+                                  float(flux_slice[pk + 1]))
+                    den = aa - 2 * bb + cc
+                    if den != 0:
+                        delta = float(np.clip(0.5 * (aa - cc) / den, -1.0, 1.0))
+                ta = t0 + (pk + delta) * bin_sec
+                event_deltas.append((ta - tv) * 1000.0)
+            print(f"  events @ {t0:.0f}s: {len(picked)} flash peaks, "
+                  f"cumulative deltas {len(event_deltas)}", flush=True)
 
     def pick(idx_lag, idx_sc, idx_r):
         v = [r for r in results if r[idx_sc] >= 0.15 and r[idx_r] >= 1.10]
@@ -341,6 +381,16 @@ def cmd_avsync(args):
     valid_m, med_m, mad_m = pick(4, 5, 6)
     valid_c, med_c, mad_c = pick(7, 8, 9)
 
+    ev = np.array(event_deltas, dtype=np.float64)
+    ev_med = float(np.median(ev)) if len(ev) else 0.0
+    ev_mad = float(np.median(np.abs(ev - ev_med))) if len(ev) else 0.0
+    hist_lines = []
+    if len(ev):
+        bins = np.arange(-1500, 1600, 100)
+        counts, _ = np.histogram(ev, bins=bins)
+        hist_lines = [f"- {int(bins[i])}..{int(bins[i + 1])} ms: {'#' * int(c)} ({int(c)})"
+                      for i, c in enumerate(counts) if c > 0]
+
     lines = [
         "## Audio-vs-video sync (flash/motion vs audio-onset correlation)",
         "",
@@ -351,6 +401,8 @@ def cmd_avsync(args):
         f"{len(valid_f)} windows used)",
         f"- Coarse envelope (100 ms, gross-offset check): median lag "
         f"**{med_c:+.1f} ms** (MAD {mad_c:.1f} ms, {len(valid_c)} windows used)",
+        f"- Sharp-event check: {len(ev)} flash events, median audio-minus-video "
+        f"delta **{ev_med:+.1f} ms** (MAD {ev_mad:.1f} ms)",
         "- Convention: lag > 0 = audio later than video.",
         "- Note: flux onset detection has a small systematic bias "
         "(≈ +10..30 ms); treat |lag| < ~30 ms as in-sync.",
@@ -362,6 +414,9 @@ def cmd_avsync(args):
             f"- centre {c:.0f}s: flash {fl:+.1f} ms (score {fs_:.4f}, ratio {fr:.2f}); "
             f"motion {ml:+.1f} ms (score {ms_:.4f}, ratio {mr:.2f}); "
             f"coarse {cl:+.1f} ms (score {cs_:.4f}, ratio {cr:.2f})")
+    if hist_lines:
+        lines.append("- Event delta histogram (audio peak - video flash, ms):")
+        lines += hist_lines
     lines.append("")
     report = "\n".join(lines)
     with open(args.report, "w", encoding="utf-8") as f:
@@ -375,6 +430,9 @@ def cmd_avsync(args):
         f.write(f"AVSYNC_FLASH_MAD_MS={mad_f:.1f}\n")
         f.write(f"AVSYNC_COARSE_LAG_MS={med_c:.1f}\n")
         f.write(f"AVSYNC_COARSE_MAD_MS={mad_c:.1f}\n")
+        f.write(f"AVSYNC_EVENT_LAG_MS={ev_med:.1f}\n")
+        f.write(f"AVSYNC_EVENT_MAD_MS={ev_mad:.1f}\n")
+        f.write(f"AVSYNC_EVENT_COUNT={len(ev)}\n")
     print(report, flush=True)
     return 0
 
