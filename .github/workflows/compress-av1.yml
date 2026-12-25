@@ -74,6 +74,7 @@ jobs:
               *"[av1:test]"*) mode="test" ;;
               *"[av1:probe]"*) mode="probe" ;;
               *"[av1:real]"*) mode="real" ;;
+              *"[av1:recover]"*) mode="recover" ;;
             esac
           fi
           echo "mode=$mode" >> "$GITHUB_OUTPUT"
@@ -289,6 +290,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: bash scripts/av1-pipeline.sh publish-final "av1-${{ github.run_id }}" "$FINAL_NAME"
       - name: Summary
+        if: ${{ !cancelled() }}
         run: |
           {
             echo "## AV1 result"
@@ -297,8 +299,9 @@ jobs:
             echo ""
             echo "Release:"
             cat release-url.txt
-          } >> "$GITHUB_STEP_SUMMARY"
+          } >> "$GITHUB_STEP_SUMMARY" || true
       - name: Upload backup artifact
+        if: ${{ !cancelled() }}
         continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
@@ -312,6 +315,86 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
           compression-level: 0
+      - name: Clean up temporary chunk release
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: bash scripts/av1-pipeline.sh cleanup-src "$SRC_TAG"
+
+  # ------------------------------------------- recovery (no re-encode) ----
+  # Rebuilds the final file from the encoded segment artifacts + plan
+  # artifact of the original real run, then publishes it. Used when the
+  # original finalize job failed at the publish step.
+  recover:
+    name: Recover finalize from run 51690167692 segments
+    needs: route
+    if: ${{ needs.route.outputs.mode == 'recover' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    env:
+      SRC_TAG: "srcchunks-51690167692"
+      RECOVER_RUN_ID: "51690167692"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install tools (ffmpeg, ab-av1, ffmpeg-video-editor skill)
+        run: bash scripts/av1-pipeline.sh install-tools
+      - name: Download plan artifact from original run
+        uses: actions/download-artifact@v4
+        with:
+          name: plan
+          path: plan
+          run-id: ${{ env.RECOVER_RUN_ID }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Download encoded segments from original run
+        uses: actions/download-artifact@v4
+        with:
+          pattern: enc-*
+          path: enc
+          merge-multiple: true
+          run-id: ${{ env.RECOVER_RUN_ID }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Download audio/subtitles asset
+        run: |
+          if python3 -c "import json,sys; sys.exit(0 if json.load(open('plan/chunks.json'))['has_audiosubs'] else 1)"; then
+            bash scripts/av1-pipeline.sh download-release-asset "$SRC_TAG" audiosubs.mkv audiosubs.mkv
+          else
+            echo "no audio/subtitles in source"
+            : > audiosubs.mkv
+          fi
+      - name: Concat segments (skill concat.sh) and mux audio/subtitles
+        run: bash scripts/av1-pipeline.sh finalize-mux
+      - name: Verify final file (probe + decode spot-checks + report)
+        run: bash scripts/av1-pipeline.sh verify-final "$FINAL_NAME"
+      - name: Upload backup artifact (before publish, for safety)
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: Avengers-Doomsday-2026-AV1-recovered
+          path: |
+            *AV1.mkv
+            REPORT.md
+            sha256.txt
+          if-no-files-found: warn
+          retention-days: 7
+          compression-level: 0
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: bash scripts/av1-pipeline.sh publish-final "av1-51690167692-r1" "$FINAL_NAME"
+      - name: Summary
+        if: ${{ !cancelled() }}
+        run: |
+          {
+            echo "## AV1 recovery result"
+            echo ""
+            cat REPORT.md
+            echo ""
+            echo "Release:"
+            cat release-url.txt
+          } >> "$GITHUB_STEP_SUMMARY" || true
       - name: Clean up temporary chunk release
         continue-on-error: true
         env:

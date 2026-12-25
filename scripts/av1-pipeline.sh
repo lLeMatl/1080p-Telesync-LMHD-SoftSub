@@ -16,7 +16,7 @@
 #   * Resolution, frame rate and colour are never changed. No denoise, no crop.
 #   * Audio and subtitle streams are stream-copied bit-for-bit (zero loss).
 
-set -euo pipefail
+set -eEuo pipefail
 
 # Surface the exact failing command as a GitHub Actions annotation
 # (visible via the check-runs API even when raw logs are inaccessible).
@@ -647,12 +647,29 @@ publish_final() {
     } >> REPORT.md
     assets=("${final}.part"* sha256.txt sha256-parts.txt REPORT.md)
   fi
-  if gh release view "$tag" >/dev/null 2>&1; then
-    gh release upload "$tag" "${assets[@]}" --clobber
+  df -h . | tail -1 || true
+  ls -lh "${assets[@]}"
+  local exists=0
+  if gh release view "$tag" >/dev/null 2>&1; then exists=1; fi
+  local gh_rc=0
+  set +e
+  if [ "$exists" -eq 1 ]; then
+    log "release $tag exists; uploading assets with --clobber ..."
+    gh release upload "$tag" "${assets[@]}" --clobber > gh-publish.log 2>&1
   else
+    log "creating release $tag ..."
     gh release create "$tag" "${assets[@]}" \
       --title "Avengers.Doomsday.2026 1080p AV1 (ab-av1, no perceptible quality loss)" \
-      --notes-file REPORT.md
+      --notes-file REPORT.md > gh-publish.log 2>&1
+  fi
+  gh_rc=$?
+  set -e
+  cat gh-publish.log || true
+  if [ "$gh_rc" -ne 0 ]; then
+    local tail_msg
+    tail_msg=$(tail -n 20 gh-publish.log 2>/dev/null | tr '\n' ' ' | cut -c1-900)
+    echo "::error::PUBLISH_FAILED rc=$gh_rc tag=$tag assets=${assets[*]} :: $tail_msg"
+    return "$gh_rc"
   fi
   gh release view "$tag" --json url,tagName,assets \
     --jq '{url, tagName, assets: [.assets[] | {name, size}]}' | tee release-info.json
