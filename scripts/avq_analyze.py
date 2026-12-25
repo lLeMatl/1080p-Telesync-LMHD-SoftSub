@@ -95,7 +95,7 @@ def cmd_packets(args):
         "## Frame timing (packet PTS)",
         "",
         f"- Frames (video packets): {len(pts)}",
-        f"- Span: {pts[-1]-pts[0]:.3f} s; implied fps (from median delta): {fps:.4f}",
+        f"- Span: {pts[-1]-pts[0]:.3f} s; implied fps (from span): {fps:.4f}",
         f"- Frame duration: median {med:.3f} ms, mean {mean:.3f} ms, "
         f"std {std:.3f} ms, min {float(d.min()):.3f} ms, max {float(d.max()):.3f} ms",
         f"- Gaps >1.5x median: {len(gaps)}; short deltas <0.5x median: {shorts}; "
@@ -184,16 +184,28 @@ def cmd_avsync(args):
     mm = np.memmap(args.raw, dtype="<i2", mode="r")
     n_frames = len(mm) // ch
     duration = n_frames / sr
-    # mono downmix, chunked (memory-light enough for the runner)
+    # Mono downmix, chunked, decimated to ~8 kHz: the shared STFT helper
+    # (256-pt FFT, 25 ms window) is only well-defined at low sample rates
+    # (at 48 kHz its 1200-sample window exceeds the FFT size and the hop
+    # leaves gaps, corrupting the flux envelope).
+    factor = max(1, sr // 8000)
     mono_chunks = []
     step = sr * 30
     for i0 in range(0, n_frames, step):
         i1 = min(i0 + step, n_frames)
         x = mm[i0 * ch:i1 * ch].reshape(-1, ch).astype(np.float32) / 32768.0
-        mono_chunks.append(x.mean(axis=1))
+        m = x.mean(axis=1)
+        if factor > 1:
+            usable = (len(m) // factor) * factor
+            m = m[:usable].reshape(-1, factor).mean(axis=1)
+        mono_chunks.append(m)
     mono = np.concatenate(mono_chunks) if mono_chunks else np.zeros(0, np.float32)
     del mono_chunks
-    _energy, flux = stft_envelopes(mono, sr, hop_sec=bin_sec)
+    sr_work = sr // factor if factor > 1 else sr
+    energy, flux = stft_envelopes(mono, sr_work, hop_sec=bin_sec)
+    # coarse (100 ms) audio envelope for the gross-offset check
+    _n100 = (len(energy) // 10) * 10
+    rms100 = energy[:_n100].reshape(-1, 10).mean(axis=1).astype(np.float32)
     del mono
     flux = normalize_clip(smooth(flux, 3), 50, 99)
     n_bins = len(flux)
@@ -241,10 +253,23 @@ def cmd_avsync(args):
         m = min(len(flash_grid), len(flux_slice))
         f_lag, f_sc, f_r = window_lag(flash_grid[:m], flux_slice[:m], bin_sec)
         m_lag, m_sc, m_r = window_lag(mot_grid[:m], flux_slice[:m], bin_sec)
-        results.append((t0 + win / 2, f_lag, f_sc, f_r, m_lag, m_sc, m_r))
+        # coarse gross-offset check: 100 ms motion-energy vs audio envelope,
+        # heavily smoothed, +-2 s search
+        fpb = max(1, int(round(fps_guess * 0.1)))
+        nb100 = len(motion) // fpb
+        mot100 = motion[:nb100 * fpb].reshape(nb100, fpb).mean(axis=1).astype(np.float32)
+        j0 = int(round(t0 / 0.1))
+        rms_slice = rms100[j0:j0 + nb100]
+        mm100 = min(len(mot100), len(rms_slice))
+        mot_s = normalize_clip(smooth(mot100[:mm100], 5), 10, 90)
+        rms_s = normalize_clip(smooth(rms_slice[:mm100], 5), 10, 90)
+        c_lag, c_sc, c_r = window_lag(mot_s, rms_s, bin_sec=0.1, max_lag_sec=2.0)
+        results.append((t0 + win / 2, f_lag, f_sc, f_r, m_lag, m_sc, m_r,
+                        c_lag, c_sc, c_r))
         print(f"window @{t0:.0f}s: flash lag {f_lag:+.1f} ms (score {f_sc:.4f}, "
               f"ratio {f_r:.2f}); motion lag {m_lag:+.1f} ms (score {m_sc:.4f}, "
-              f"ratio {m_r:.2f})", flush=True)
+              f"ratio {m_r:.2f}); coarse lag {c_lag:+.1f} ms (score {c_sc:.4f}, "
+              f"ratio {c_r:.2f})", flush=True)
 
     def pick(idx_lag, idx_sc, idx_r):
         v = [r for r in results if r[idx_sc] >= 0.15 and r[idx_r] >= 1.10]
@@ -257,6 +282,7 @@ def cmd_avsync(args):
 
     valid_f, med_f, mad_f = pick(1, 2, 3)
     valid_m, med_m, mad_m = pick(4, 5, 6)
+    valid_c, med_c, mad_c = pick(7, 8, 9)
 
     lines = [
         "## Audio-vs-video sync (flash/motion vs audio-onset correlation)",
@@ -266,16 +292,19 @@ def cmd_avsync(args):
         f"{len(valid_m)} windows used)",
         f"- Flash signal: median lag **{med_f:+.1f} ms** (MAD {mad_f:.1f} ms, "
         f"{len(valid_f)} windows used)",
+        f"- Coarse envelope (100 ms, gross-offset check): median lag "
+        f"**{med_c:+.1f} ms** (MAD {mad_c:.1f} ms, {len(valid_c)} windows used)",
         "- Convention: lag > 0 = audio later than video.",
         "- Note: flux onset detection has a small systematic bias "
         "(≈ +10..30 ms); treat |lag| < ~30 ms as in-sync.",
         "",
     ]
     for r in results:
-        c, fl, fs_, fr, ml, ms_, mr = r
+        c, fl, fs_, fr, ml, ms_, mr, cl, cs_, cr = r
         lines.append(
             f"- centre {c:.0f}s: flash {fl:+.1f} ms (score {fs_:.4f}, ratio {fr:.2f}); "
-            f"motion {ml:+.1f} ms (score {ms_:.4f}, ratio {mr:.2f})")
+            f"motion {ml:+.1f} ms (score {ms_:.4f}, ratio {mr:.2f}); "
+            f"coarse {cl:+.1f} ms (score {cs_:.4f}, ratio {cr:.2f})")
     lines.append("")
     report = "\n".join(lines)
     with open(args.report, "w", encoding="utf-8") as f:
@@ -287,6 +316,8 @@ def cmd_avsync(args):
         f.write(f"AVSYNC_WINDOWS_TOTAL={len(results)}\n")
         f.write(f"AVSYNC_FLASH_LAG_MS={med_f:.1f}\n")
         f.write(f"AVSYNC_FLASH_MAD_MS={mad_f:.1f}\n")
+        f.write(f"AVSYNC_COARSE_LAG_MS={med_c:.1f}\n")
+        f.write(f"AVSYNC_COARSE_MAD_MS={mad_c:.1f}\n")
     print(report, flush=True)
     return 0
 
