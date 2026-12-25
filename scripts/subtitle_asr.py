@@ -25,7 +25,8 @@ import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from subtitle_analyze import (  # noqa: E402
-    block_reduce, classify, cosine_scores, load_cues, refine, smooth,
+    block_reduce, classify, cosine_scores, load_cues, refine,
+    robust_linear_fit, smooth,
 )
 
 
@@ -36,7 +37,11 @@ def transcribe_window(model, chunk_f32):
         language="en",
         beam_size=1,
         vad_filter=True,
-        vad_parameters={"min_silence_duration_ms": 300},
+        vad_parameters={
+            "threshold": 0.35,
+            "min_speech_duration_ms": 250,
+            "min_silence_duration_ms": 500,
+        },
         word_timestamps=True,
         condition_on_previous_text=False,
     )
@@ -66,49 +71,35 @@ def window_offset(asr_act, sub_act, bin_sec):
     lags = np.arange(-max_lag, max_lag + 1)
     scores = cosine_scores(a_c, s_c, lags)
     i = int(np.argmax(scores))
-    second = 0.0
-    for j, sc in enumerate(scores):
-        if abs(int(lags[j]) - int(lags[i])) > 10:
-            second = max(second, float(sc))
+    if abs(int(lags[i])) >= max_lag - 1:
+        return float(lags[i]) * 100.0, 0.0, 1.0  # peak at boundary: unreliable
     off, sc = refine(asr_act, sub_act, bin_sec, int(lags[i]) * step)
+    # competing-peak score at native resolution, +-15 s in 250 ms steps,
+    # excluding +-1 s around the chosen peak (meaningful distinctiveness)
+    peak_bin = int(round(off / 1000.0 / bin_sec))
+    step_lag = max(1, int(round(0.25 / bin_sec)))
+    range_bins = int(round(15.0 / bin_sec))
+    excl = int(round(1.0 / bin_sec))
+    wide_lags = np.arange(-range_bins, range_bins + 1, step_lag)
+    wide = cosine_scores(asr_act, sub_act, wide_lags)
+    second = 0.0
+    for lg, s in zip(wide_lags, wide):
+        if abs(int(lg) - peak_bin) > excl:
+            second = max(second, float(s))
     ratio = (sc / second) if second > 0 else float("inf")
     return off, sc, ratio
 
 
-def robust_fit(points, fallback_off):
-    """points: [(centre_s, offset_ms), ...] -> fit dict like the analyzer's."""
-    used = list(points)
-    slope, intercept = 0.0, fallback_off / 1000.0
-    for _ in range(3):
-        if len(used) < 2:
-            break
-        cc = np.array([c for c, _ in used])
-        oo = np.array([o for _, o in used])
-        slope, intercept = np.polyfit(cc, oo / 1000.0, 1)
-        resid = oo - (slope * cc + intercept) * 1000.0
-        keep = np.abs(resid) <= 150
-        if keep.sum() == len(used) or keep.sum() < 2:
-            break
-        used = [(c, o) for (c, o), k in zip(used, keep) if k]
-    if len(used) >= 2:
-        cc = np.array([c for c, _ in used])
-        oo = np.array([o for _, o in used])
-        slope, intercept = np.polyfit(cc, oo / 1000.0, 1)
-        fit_residual = float(np.max(np.abs(oo - (slope * cc + intercept) * 1000.0)))
-        spread = float(oo.max() - oo.min())
-        median_off = float(np.median(oo))
-    elif len(used) == 1:
-        fit_residual, spread = 0.0, 0.0
-        median_off = float(used[0][1])
-        intercept = median_off / 1000.0
-        slope = 0.0
-    else:
-        fit_residual, spread, median_off = 0.0, 0.0, fallback_off
-    return {
-        "used": used, "slope": float(slope), "intercept": float(intercept),
-        "fit_residual": fit_residual, "spread": spread,
-        "median_off": median_off,
-    }
+def robust_fit(points, fallback_off, reject_ms=200.0):
+    """Wrap robust_linear_fit (Theil-Sen) into a dict; empty -> fallback."""
+    if not points:
+        return {"used": [], "slope": 0.0, "intercept": fallback_off / 1000.0,
+                "fit_residual": 0.0, "spread": 0.0, "median_off": fallback_off}
+    used, slope, intercept, residual, spread, median_off = \
+        robust_linear_fit(points, reject_ms=reject_ms)
+    return {"used": used, "slope": slope, "intercept": intercept,
+            "fit_residual": residual, "spread": spread,
+            "median_off": median_off}
 
 
 def main():
@@ -116,8 +107,8 @@ def main():
     ap.add_argument("srt")
     ap.add_argument("raw")
     ap.add_argument("--sample-rate", type=int, default=16000)
-    ap.add_argument("--model", default="base.en")
-    ap.add_argument("--win-sec", type=float, default=120.0)
+    ap.add_argument("--model", default="small.en")
+    ap.add_argument("--win-sec", type=float, default=180.0)
     ap.add_argument("--n-windows", type=int, default=0,
                     help="0 = auto from duration")
     ap.add_argument("--report", default="ASR-REPORT.md")
@@ -131,7 +122,7 @@ def main():
     print(f"audio: {len(samples)} samples, {duration:.3f}s @ {args.sample_rate} Hz; "
           f"cues: {len(cues)}", flush=True)
 
-    n_windows = args.n_windows or int(max(9, min(33, duration // 300)))
+    n_windows = args.n_windows or int(max(16, min(40, duration // 240)))
     win_sec = args.win_sec
     if duration <= win_sec * 1.5:
         n_windows = 1
@@ -162,29 +153,42 @@ def main():
               f"offset {off:+.0f} ms (score {sc:.4f}, ratio {ratio:.2f}, "
               f"asr segs {len(segs)}, cues {len(sub_spans)})", flush=True)
 
-    # quality filter, then robust fit
-    good = [(c, o) for (c, o, sc, r, ns, nc) in results if r >= 1.05 and sc >= 0.30]
-    if len(good) < max(4, n_windows // 3):
-        good = [(c, o) for (c, o, sc, r, ns, nc) in results if sc >= 0.30]
-    if len(good) < 4:
-        good = [(c, o) for (c, o, sc, r, ns, nc) in results]
-    fallback_off = float(np.median([o for _, o in good])) if good else 0.0
-    fit = robust_fit(good, fallback_off)
+    # tiered quality gates: ASR segment count + cue count + correlation score
+    def gate(min_segs, min_cues, min_score):
+        return [(c, o) for (c, o, sc, r, ns, nc) in results
+                if ns >= min_segs and nc >= min_cues and sc >= min_score]
 
+    good = gate(8, 8, 0.45)
+    tier = "strict"
+    if len(good) < 8:
+        good = gate(5, 5, 0.40)
+        tier = "relaxed"
+    if len(good) < 6:
+        good = gate(3, 3, 0.35)
+        tier = "loose"
+    if len(good) < 4:
+        good = [(c, o) for (c, o, sc, r, ns, nc) in results if sc >= 0.30]
+        tier = "minimal"
+    fallback_off = float(np.median([o for _, o in good])) if good else 0.0
+    fit = robust_fit(good, fallback_off, reject_ms=200.0)
+
+    used_set_exact = set(fit["used"])
+    used_ratios = [r for (c, o, sc, r, ns, nc) in results
+                   if (c, o) in used_set_exact]
     res = {
         "label": "asr",
         "global_off": fit["median_off"],
         "global_score": float(np.median([sc for _, _, sc, _, _, _ in results])) \
             if results else 0.0,
         "global_second": 0.0,
-        "ratio": float(np.median([r for _, _, _, r, _, _ in results])) \
-            if results else 0.0,
+        "ratio": float(np.median(used_ratios)) if used_ratios else 0.0,
         "windows": [(c, o, sc, r) for (c, o, sc, r, ns, nc) in results],
         "used": fit["used"],
         "slope": fit["slope"], "intercept": fit["intercept"],
         "fit_residual": fit["fit_residual"], "spread": fit["spread"],
         "median_off": fit["median_off"],
-        "n_windows": n_windows,
+        "n_windows": max(len(good), len(fit["used"])),
+        "weak_peak": tier != "strict",
     }
     model_name, shift, scale, conf, total_drift = classify(res, duration)
 
@@ -201,7 +205,8 @@ def main():
         "",
         f"- Audio duration: {duration:.3f} s",
         f"- Subtitle cues: {len(cues)}",
-        f"- ASR model: {args.model} (int8 CPU), windows: {n_windows} x {win_sec:.0f}s",
+        f"- ASR model: {args.model} (int8 CPU), windows: {n_windows} x {win_sec:.0f}s, "
+        f"quality tier: {tier} ({len(good)} windows passed the gate)",
         "",
         "Offset convention: positive = subtitles are LATE relative to speech.",
         "",

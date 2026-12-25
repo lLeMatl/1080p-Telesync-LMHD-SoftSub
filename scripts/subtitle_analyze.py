@@ -127,6 +127,49 @@ def refine(env, sub, bin_sec, centre_bin, half_sec=0.35):
     return int(lags[j]) * bin_sec * 1000.0, float(scores[j])
 
 
+def robust_linear_fit(points, reject_ms=250.0):
+    """Theil-Sen init + iterative LS refit with outlier rejection.
+
+    points: [(centre_s, offset_ms), ...]
+    Returns (used, slope, intercept_s, fit_residual_ms, spread_ms, median_off_ms).
+    """
+    pts = list(points)
+    if not pts:
+        return [], 0.0, 0.0, 0.0, 0.0, 0.0
+    if len(pts) == 1:
+        return pts, 0.0, pts[0][1] / 1000.0, 0.0, 0.0, float(pts[0][1])
+    slopes = []
+    for i in range(len(pts)):
+        for j in range(i + 1, len(pts)):
+            dx = pts[j][0] - pts[i][0]
+            if abs(dx) > 1e-9:
+                slopes.append(((pts[j][1] - pts[i][1]) / 1000.0) / dx)
+    slope = float(np.median(slopes)) if slopes else 0.0
+    intercept = float(np.median([o / 1000.0 - slope * c for c, o in pts]))
+    used = pts
+    for _ in range(4):
+        resid = np.array([o - (slope * c + intercept) * 1000.0 for c, o in used])
+        keep = np.abs(resid) <= reject_ms
+        if keep.sum() == len(used) or keep.sum() < 2:
+            break
+        used = [p for p, k in zip(used, keep) if k]
+        cc = np.array([c for c, _ in used])
+        oo = np.array([o for _, o in used])
+        slope, intercept = np.polyfit(cc, oo / 1000.0, 1)
+    if len(used) >= 2:
+        cc = np.array([c for c, _ in used])
+        oo = np.array([o for _, o in used])
+        slope, intercept = np.polyfit(cc, oo / 1000.0, 1)
+        resid = oo - (slope * cc + intercept) * 1000.0
+        # 90th-percentile absolute residual (robust to a few noisy windows)
+        fit_residual = float(np.percentile(np.abs(resid), 90))
+        return (used, float(slope), float(intercept),
+                fit_residual, float(oo.max() - oo.min()),
+                float(np.median(oo)))
+    median_off = float(used[0][1])
+    return used, 0.0, median_off / 1000.0, 0.0, 0.0, median_off
+
+
 def measure(env, sub, bin_sec, duration, n_windows, label):
     """Global search + windowed robust fit for one signal pair."""
     # global stage 1: +-20 s
@@ -168,35 +211,21 @@ def measure(env, sub, bin_sec, duration, n_windows, label):
         print(f"[{label}] window {w+1}/{n_windows} centre {t0 + win_len/2:.0f}s: "
               f"offset {off:+.0f} ms (score {sc:.4f}, ratio {wr:.2f})", flush=True)
 
-    # robust linear fit (two rejection passes)
-    used = [(c, o) for (c, o, sc, wr) in windows if wr >= 1.05]
-    if len(used) < 4:
-        used = [(c, o) for (c, o, sc, wr) in windows]
-    slope, intercept = 0.0, g_off / 1000.0
-    for _ in range(2):
-        if len(used) < 2:
-            break
-        cc = np.array([c for c, _ in used])
-        oo = np.array([o for _, o in used])
-        slope, intercept = np.polyfit(cc, oo / 1000.0, 1)
-        resid = oo - (slope * cc + intercept) * 1000.0
-        keep = np.abs(resid) <= 150
-        if keep.sum() == len(used) or keep.sum() < 2:
-            break
-        used = [(c, o) for (c, o), k in zip(used, keep) if k]
-    if len(used) >= 2:
-        cc = np.array([c for c, _ in used])
-        oo = np.array([o for _, o in used])
-        slope, intercept = np.polyfit(cc, oo / 1000.0, 1)
-        fit_residual = float(np.max(np.abs(oo - (slope * cc + intercept) * 1000.0)))
-        spread = float(oo.max() - oo.min())
-        median_off = float(np.median(oo))
-    elif len(used) == 1:
-        fit_residual, spread = 0.0, 0.0
-        median_off = float(used[0][1])
-        intercept = median_off / 1000.0
+    # robust linear fit (Theil-Sen + rejection). When per-window peaks are
+    # weak (e.g. drift smearing on a noisy film) fall back to all scored
+    # windows and mark the measurement "weak_peak" (caps confidence).
+    ratio_filtered = [(c, o) for (c, o, sc, wr) in windows if wr >= 1.05]
+    weak_peak = len(ratio_filtered) < max(2, int(0.34 * n_windows))
+    if weak_peak:
+        used_in = [(c, o) for (c, o, sc, wr) in windows if sc >= 0.30]
+        if len(used_in) < 2:
+            used_in = [(c, o) for (c, o, sc, wr) in windows]
     else:
-        fit_residual, spread, median_off = 0.0, 0.0, g_off
+        used_in = ratio_filtered
+    used, slope, intercept, fit_residual, spread, median_off = \
+        robust_linear_fit(used_in, reject_ms=250.0)
+    if not used:
+        slope, intercept, median_off = 0.0, g_off / 1000.0, g_off
 
     return {
         "label": label,
@@ -207,6 +236,7 @@ def measure(env, sub, bin_sec, duration, n_windows, label):
         "fit_residual": fit_residual, "spread": spread,
         "median_off": median_off,
         "n_windows": n_windows,
+        "weak_peak": weak_peak,
     }
 
 
@@ -217,13 +247,18 @@ def classify(res, duration):
     n_win = res["n_windows"]
     min_used = 3 if n_win <= 4 else 4
     drift_min_ms = 250.0 if duration > 2000 else 120.0
-    if n_used < min_used or res["fit_residual"] > 250:
+    weak = bool(res.get("weak_peak"))
+    # fit_residual is the p90 absolute residual (ms)
+    resid_gate = 400.0 if weak else 300.0
+    resid_drift_limit = 350.0 if weak else 200.0
+    resid_med_limit = 350.0 if weak else 250.0
+    if n_used < min_used or res["fit_residual"] > resid_gate:
         return "ambiguous - no correction recommended", 0, 1.0, "LOW", total_drift
     if res["spread"] <= 120:
         model = "constant offset"
         shift = -int(round(res["median_off"])) if abs(res["median_off"]) > 80 else 0
         scale = 1.0
-    elif res["fit_residual"] <= 80 and abs(total_drift) > drift_min_ms:
+    elif res["fit_residual"] <= resid_drift_limit and abs(total_drift) > drift_min_ms:
         model = "linear drift"
         scale = round(1.0 - res["slope"], 6)
         shift = -int(round(res["intercept"] * 1000.0))
@@ -231,9 +266,10 @@ def classify(res, duration):
         return "ambiguous - no correction recommended", 0, 1.0, "LOW", total_drift
     high_need = max(3, int(0.66 * n_win))
     med_need = max(3, int(0.5 * n_win))
-    if n_used >= high_need and res["ratio"] >= 1.15 and res["fit_residual"] <= 80:
+    if not weak and n_used >= high_need and res["ratio"] >= 1.15 \
+            and res["fit_residual"] <= 150:
         conf = "HIGH"
-    elif n_used >= med_need and res["fit_residual"] <= 120:
+    elif n_used >= med_need and res["fit_residual"] <= resid_med_limit:
         conf = "MEDIUM"
     else:
         return "ambiguous - no correction recommended", 0, 1.0, "LOW", total_drift
