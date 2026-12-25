@@ -621,6 +621,12 @@ PY
 publish_final() {
   local tag="$1" final="$2"
   set -a; . ./final.env; set +a
+  if [ -n "${FINAL_SHA256:-}" ]; then
+    printf '%s  %s\n' "$FINAL_SHA256" "$final" > sha256.txt
+  else
+    sha256sum "$final" > sha256.txt
+    FINAL_SHA256=$(cut -d' ' -f1 sha256.txt)
+  fi
   local assets=()
   local size
   size=$(stat -c%s "$final")
