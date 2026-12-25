@@ -80,8 +80,9 @@ PY
 packets() {
   log "extracting video packet PTS (no decode) ..."
   ffprobe -v error -select_streams v:0 \
-    -show_entries packet=pts_time,duration_time -of csv=p=0 \
+    -show_entries packet=pts_time -of default=noprint_wrappers=1:nokey=1 \
     film-cur.mkv > packets.tsv
+  head -3 packets.tsv || true
   ls -lh packets.tsv
   python3 scripts/avq_analyze.py packets packets.tsv \
     --report PACKETS-REPORT.md --env-out packets.env

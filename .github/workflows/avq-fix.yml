@@ -85,18 +85,32 @@ jobs:
       - name: Probe current film (skill)
         run: bash scripts/avq-fix.sh probe-current
       - name: Frame timing from packet PTS
+        if: ${{ !cancelled() }}
+        continue-on-error: true
         run: bash scripts/avq-fix.sh packets
       - name: Extract current audio
+        if: ${{ !cancelled() }}
+        continue-on-error: true
         run: bash scripts/avq-fix.sh extract-audio-cur
       - name: Cadence clips (mpdecimate + vfrdet)
+        if: ${{ !cancelled() }}
+        continue-on-error: true
         run: bash scripts/avq-fix.sh cadence
       - name: AV sync lag (flash/onset correlation)
+        if: ${{ !cancelled() }}
+        continue-on-error: true
         run: bash scripts/avq-fix.sh avsync
       - name: Download old film (subtitle-fixed release, pre-loudnorm audio)
+        if: ${{ !cancelled() }}
+        continue-on-error: true
         run: bash scripts/avq-fix.sh download-old
       - name: Extract old audio (deletes both films)
+        if: ${{ !cancelled() }}
+        continue-on-error: true
         run: bash scripts/avq-fix.sh extract-audio-old
       - name: Old-vs-new audio lag
+        if: ${{ !cancelled() }}
+        continue-on-error: true
         run: bash scripts/avq-fix.sh audiolag
       - name: Assemble analysis report
         if: ${{ !cancelled() }}

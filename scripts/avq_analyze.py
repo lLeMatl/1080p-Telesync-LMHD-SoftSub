@@ -26,21 +26,52 @@ from subtitle_analyze import (  # noqa: E402
 
 
 # ------------------------------------------------------------------ packets --
+import re as _re
+
+_NUM_RE = _re.compile(r"-?\d+\.\d+(?:e[+-]?\d+)?|-?\d+")
+
+
 def cmd_packets(args):
     pts = []
+    skipped = 0
+    sample_lines = []
     with open(args.tsv) as f:
-        for line in f:
-            tok = line.strip().split(",")
-            if not tok:
+        for i, line in enumerate(f):
+            if i < 3:
+                sample_lines.append(line.strip())
+            m = _NUM_RE.findall(line)
+            if not m:
+                skipped += 1
                 continue
             try:
-                pts.append(float(tok[0]))
+                v = float(m[0])
             except ValueError:
+                skipped += 1
                 continue
+            # pts_time is non-negative and within the film duration range
+            if -1.0 <= v <= 100000.0:
+                pts.append(v)
+            else:
+                skipped += 1
     pts = np.array(sorted(pts), dtype=np.float64)
     if len(pts) < 3:
-        print("ERROR: too few packets", file=sys.stderr)
-        return 1
+        diag = "\n".join([
+            "## Frame timing (packet PTS)",
+            "",
+            f"- ERROR: only {len(pts)} numeric PTS values parsed "
+            f"({skipped} lines skipped)",
+            "- First input lines:",
+            "",
+            "```",
+            *sample_lines,
+            "```",
+            "",
+        ])
+        with open(args.report, "w", encoding="utf-8") as f:
+            f.write(diag)
+        open(args.env_out, "w").close()
+        print(diag, flush=True)
+        return 0
     d = np.diff(pts) * 1000.0  # ms
     med = float(np.median(d))
     mean = float(np.mean(d))
