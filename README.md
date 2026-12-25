@@ -1,6 +1,41 @@
 # 1080p-Telesync-LMHD-SoftSub
 
-## AV1 compressed version (recommended)
+## AV1 version with precisely re-synced + cleaned subtitle (Latest)
+
+Same AV1 film as below, but the Persian subtitle was **measured against the
+actual audio (Whisper ASR speech timing + speech-band envelope correlation)**
+and corrected, and every channel/author credit was removed. Video and audio
+are stream-copied bit-for-bit; only the subtitle track changed.
+
+Diagnosis (offset(t) = subtitle_time − speech_time):
+
+- The embedded subtitle had a **linear drift**: `offset(t) ≈ −0.001067·t + 1.192 s`
+  — about **1.2 s late** at the start, drifting to about **7.9 s early** at the
+  end (total drift ≈ −9.1 s over the film).
+- Correction applied: `new_time = old_time × 1.001067 − 1192 ms`
+  (scale + shift), plus removal of the credit cues below.
+- **Verification** (re-measured on the corrected subtitle): residual drift
+  **0 ms**, residual intercept **−4 ms**, median window offset **−20 ms** —
+  i.e. in sync everywhere within measurement noise.
+- Cleaning: **12 credit/ad cues removed whole** (1546 → 1534 cues): the
+  EmpireBestTV intro/outro cards, the `NESTED` intro, the
+  «برگردان به پارسی: مرتضی راکی / @NestedSubtitle» translator cards (×5) and the
+  mid-film «مارول‌ورس … t.me/MarvelVerse» ads (×2). No dialogue line was touched;
+  surviving cues keep their (retimed) timestamps. Full log in the release's
+  `REPORT.md`.
+
+Pipeline: `.github/workflows/subtitle-sync.yml` + `scripts/subtitle-sync.sh`,
+`scripts/subtitle_analyze.py`, `scripts/subtitle_asr.py`, `scripts/subtitle_apply.py`.
+
+- Release: https://github.com/lLeMatl/1080p-Telesync-LMHD-SoftSub/releases/tag/av1-subsfix-51757466053
+- Run: https://github.com/lLeMatl/1080p-Telesync-LMHD-SoftSub/actions/runs/51757466053
+- Assets: film in 3 parts + standalone cleaned subtitle
+  `Avengers.Doomsday.2026.1080p.WEB-DL.LMHD.SoftSub.AV1.fa.srt` + `sha256.txt`
+  / `sha256-parts.txt` + `REPORT.md`. Reassemble the parts with `cat` in order
+  (same commands as for the AV1 release below), then verify with `sha256sum`
+  against the release's `sha256.txt`.
+
+## AV1 compressed version
 
 `Avengers.Doomsday.2026.1080p.WEB-DL.LMHD.SoftSub.MarvelVerse.AV1.mkv`
 
