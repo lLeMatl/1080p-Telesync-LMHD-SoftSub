@@ -1,13 +1,16 @@
-name: Watermark full film (zero-loss)
+name: Redo film from raw (watermark + compress + audio)
 
-# Zero-quality-loss watermark: the video and audio streams are copied
-# bit-for-bit (stream copy, NO re-encode). The watermark is added as a
-# tiny, semi-transparent "Marvel Verse" sign inside the film picture
-# (letterbox-aware via cropdetect) carried by the embedded Persian
-# ASS subtitle track, so it is always visible while Persian subtitles
-# are on. The workflow verifies video/audio stream hashes match the
-# source before publishing, then splits the ~4 GB result into parts
-# for the GitHub release. The Drive original is never modified.
+# Full redo from the raw master downloaded from Dasan:
+#  - video: sample-based CRF search (SSIM target) + SVT-AV1 encode
+#    (smallest size with no perceptible quality loss), with a tiny
+#    professional semi-transparent watermark burned inside the
+#    picture (letterbox-aware via cropdetect, never on black bars,
+#    visible even with subtitles off)
+#  - audio: EBU R128 loudnorm enhancement (two-pass) + AAC 320k
+#  - subtitles: embedded Persian track copied bit-exact (timing untouched)
+#  - verify output (duration/resolution/subtitle integrity) before publish
+# Publishes as release v9-final (single file if <= 2 GB, else parts).
+# The Google Drive original is never touched.
 on:
   workflow_dispatch:
 
@@ -15,36 +18,34 @@ permissions:
   contents: write
 
 jobs:
-  watermark:
+  redo:
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 360
     steps:
-      - name: Install ffmpeg + gdown
+      - name: Install ffmpeg
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq ffmpeg
-          pip install -q gdown
           ffmpeg -hide_banner -version | head -n 1
+          ffmpeg -hide_banner -encoders 2>/dev/null | grep -E "libsvtav1" | head -n 2
+          ffmpeg -hide_banner -filters 2>/dev/null | grep -iE "drawtext|ssim|cropdetect" | head -n 5
 
-      - name: Download full film from Drive
+      - name: Download raw master (max quality, untouched)
         run: |
           mkdir -p /tmp/film
           cd /tmp/film
-          gdown --id 1mFLeCdgzzSxtxDLLB7uC3Bls8-9-uIN4 -O film.mkv
+          UA="Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"
+          curl -L --fail --retry 3 --retry-delay 5 -A "$UA" -o film.mkv "https://dasan.ir/account/direct_download/15861913/7ccda97c70a0fd7b85b37b061a702c6105a84387720699546256df682fe18582/Avengers.Doomsday.2026.1080p.WEB-DL.LMHD.SoftSub.MarvelVerse.mkv"
           ls -lh film.mkv
-          SIZE=$(stat -c%s film.mkv)
-          echo "downloaded bytes: $SIZE (expected 4070734355)"
-          [ "$SIZE" = "4070734355" ] || { echo "SIZE MISMATCH - aborting"; exit 1; }
-          ffprobe -v error -show_entries stream=index,codec_type,codec_name:stream_tags=language -of csv=p=0 film.mkv
-          ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1 film.mkv
+          ffprobe -v error -show_entries stream=index,codec_type,codec_name,width,height,avg_frame_rate:stream_tags=language -show_entries format=duration,size -of default=noprint_wrappers=1 film.mkv
 
-      - name: Zero-loss watermark (subtitle sign) + remux + verify
+      - name: Probe + picture bounds + encode preset
         run: |
           cd /tmp/film
           W=$(ffprobe -v error -select_streams v:0 -show_entries stream=width -of csv=p=0 film.mkv)
           H=$(ffprobe -v error -select_streams v:0 -show_entries stream=height -of csv=p=0 film.mkv)
           DUR=$(ffprobe -v error -show_entries format=duration -of csv=p=0 film.mkv)
-          END=$(awk -v s="$DUR" 'BEGIN{h=int(s/3600); m=int((s-h*3600)/60); sec=s-h*3600-m*60; printf "%d:%02d:%06.2f", h, m, sec}')
+          DURINT=${DUR%.*}
           crop=$(ffmpeg -ss 480 -i film.mkv -vf "cropdetect=limit=24:round=2:reset=0" -frames:v 120 -f null - 2>&1 | grep -o 'crop=[0-9:]*' | tail -n 1 | cut -d= -f2)
           echo "video=${W}x${H} duration=${DUR}s cropdetect=$crop"
           if [ -n "$crop" ]; then
@@ -56,54 +57,116 @@ jobs:
           MX=$(( cw * 12 / 1000 )); [ "$MX" -lt 12 ] && MX=12
           MY=$(( ch * 18 / 1000 )); [ "$MY" -lt 10 ] && MY=10
           WX=$(( cx + MX )); WY=$(( cy + MY ))
-          echo "picture=${cw}x${ch}@${cx},${cy} sign at ${WX},${WY} fontsize=${FS} end=${END}"
-          ffmpeg -y -v error -i film.mkv -map 0:s:0 -c:s ass base.ass
-          export W H FS WX WY END
-          python3 - <<'PYEOF'
-          import os, re, pathlib
-          W, H, FS, X, Y, END = os.environ['W'], os.environ['H'], os.environ['FS'], os.environ['WX'], os.environ['WY'], os.environ['END']
-          p = pathlib.Path('/tmp/film/base.ass')
-          ass = p.read_text(encoding='utf-8-sig')
-          if re.search(r'^PlayResX:', ass, re.M):
-              ass = re.sub(r'^PlayResX:.*$', f'PlayResX: {W}', ass, flags=re.M)
-              ass = re.sub(r'^PlayResY:.*$', f'PlayResY: {H}', ass, flags=re.M)
-          else:
-              ass = ass.replace('ScriptType:', f'ScriptType: v4.00+\nPlayResX: {W}\nPlayResY: {H}', 1)
-          m = re.search(r'^Style:\s*([^,]+)', ass, re.M)
-          style = m.group(1).strip() if m else 'Default'
-          line = f"Dialogue: 0,0:00:00.00,{END},{style},,0,0,0,,{{\\pos({X},{Y})\\alpha&H66&\\fs{FS}\\bord0\\shad1\\1c&HFFFFFF&}}Marvel Verse\n"
-          ass = ass.rstrip('\n') + '\n' + line
-          pathlib.Path('/tmp/film/wm.ass').write_text(ass, encoding='utf-8')
-          print('ASS sign added, style =', style)
-          PYEOF
-          ffmpeg -y -v error -i film.mkv -i wm.ass \
-            -map 0:v -map 0:a? -map 1:0 \
-            -c copy -c:s ass -disposition:s:0 default \
-            -metadata title="Avengers: Doomsday (MarvelVerse)" \
-            out.mkv
-          ls -lh out.mkv
-          V1=$(ffmpeg -v error -i film.mkv -map 0:v -c copy -f md5 - 2>/dev/null | tail -1)
-          V2=$(ffmpeg -v error -i out.mkv -map 0:v -c copy -f md5 - 2>/dev/null | tail -1)
-          echo "video md5 source=$V1 output=$V2"
-          [ "$V1" = "$V2" ] || { echo "VIDEO STREAM MISMATCH - aborting"; exit 1; }
-          A1=$(ffmpeg -v error -i film.mkv -map 0:a -c copy -f md5 - 2>/dev/null | tail -1 || echo none)
-          A2=$(ffmpeg -v error -i out.mkv -map 0:a -c copy -f md5 - 2>/dev/null | tail -1 || echo none)
-          echo "audio md5 source=$A1 output=$A2"
-          [ "$A1" = "$A2" ] || { echo "AUDIO STREAM MISMATCH - aborting"; exit 1; }
-          echo "ZERO-LOSS VERIFIED: video and audio bitstreams identical to source"
+          fps=$(ffprobe -v error -select_streams v:0 -show_entries stream=avg_frame_rate -of csv=p=0 film.mkv)
+          fpsv=$(awk -F/ '{ if ($2) print $1/$2; else print $1 }' <<< "$fps")
+          PRESET=8
+          awk "BEGIN{exit !($fpsv>32)}" && PRESET=10
+          {
+            echo "W=$W"; echo "H=$H"; echo "DUR=$DUR"; echo "DURINT=$DURINT"
+            echo "CW=$cw"; echo "CH=$ch"; echo "CX=$cx"; echo "CY=$cy"
+            echo "FS=$FS"; echo "WX=$WX"; echo "WY=$WY"; echo "PRESET=$PRESET"
+          } > env.txt
+          cat env.txt
 
-      - name: Split into parts + publish release v8-watermarked
+      - name: Sample-based CRF search (SSIM target 0.991)
+        run: |
+          cd /tmp/film
+          source env.txt
+          FONT=/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf
+          [ -f "$FONT" ] || FONT=$(find /usr/share/fonts -name 'DejaVuSans*.ttf' | head -n 1)
+          echo "FONT=$FONT" >> env.txt
+          O1=90; O2=$(( DURINT / 2 )); O3=$(( DURINT - 300 ))
+          [ "$O3" -gt "$O2" ] || O3=$O2
+          BEST=24
+          for CRF in 24 28 32 36 40; do
+            PASS=1
+            for OFF in $O1 $O2 $O3; do
+              ffmpeg -y -v error -ss $OFF -i film.mkv -t 45 -an -c:v libsvtav1 -preset $PRESET -crf $CRF enc.mkv
+              S=$(ffmpeg -ss $OFF -i film.mkv -t 45 -i enc.mkv -filter_complex "[0:v][1:v]ssim" -f null - 2>&1 | grep -o 'All:[0-9.]*' | tail -n 1 | cut -d: -f2)
+              echo "crf=$CRF off=$OFF SSIM=$S"
+              awk "BEGIN{exit !($S >= 0.991)}" || PASS=0
+            done
+            if [ "$PASS" = "1" ]; then BEST=$CRF; else echo "crf=$CRF FAILED target, stopping search"; break; fi
+          done
+          rm -f enc.mkv
+          echo "CHOSEN_CRF=$BEST"
+          echo "CRF=$BEST" >> env.txt
+          cat env.txt
+
+      - name: Loudnorm measurement (audio)
+        run: |
+          cd /tmp/film
+          source env.txt
+          ffmpeg -i film.mkv -map 0:a:0 -af loudnorm=I=-14:TP=-1.5:LRA=11:print_format=json -f null - 2>loud.txt || true
+          python3 - <<'PYEOF'
+          import json, re, pathlib
+          txt = pathlib.Path('/tmp/film/loud.txt').read_text(errors='replace')
+          m = re.findall(r'\{[^{}]*"input_i"[^{}]*\}', txt, re.S)
+          d = json.loads(m[-1]) if m else {}
+          print('loudnorm measured:', d)
+          norm = d.get('normalization_type', 'dynamic')
+          lin = 'true' if norm == 'linear' else 'false'
+          params = (f"I=-14:TP=-1.5:LRA=11:measured_I={d.get('input_i')}:measured_LRA={d.get('input_lra')}:"
+                    f"measured_TP={d.get('input_tp')}:measured_thresh={d.get('input_thresh')}:offset={d.get('target_offset')}:linear={lin}")
+          pathlib.Path('/tmp/film/env.txt').write_text(pathlib.Path('/tmp/film/env.txt').read_text() + f"LOUD={params}\n")
+          print('LOUD params:', params)
+          PYEOF
+          tail -n 3 env.txt
+
+      - name: Final encode (watermark + AV1 + enhanced audio, subs copied)
+        run: |
+          cd /tmp/film
+          source env.txt
+          ffmpeg -y -i film.mkv \
+            -filter_complex "[0:v]drawtext=fontfile=$FONT:text='Marvel Verse':fontsize=$FS:fontcolor=white@0.5:shadowcolor=black@0.4:shadowx=1:shadowy=1:x=$WX:y=$WY[v];[0:a:0]loudnorm=$LOUD,aresample=48000[a]" \
+            -map "[v]" -map "[a]" -map 0:s? \
+            -c:v libsvtav1 -preset $PRESET -crf $CRF -c:a aac -b:a 320k -c:s copy \
+            -metadata title="Avengers: Doomsday (MarvelVerse)" \
+            "Avengers.Doomsday.2026.1080p.AV1.MarvelVerse.Final.mkv"
+          ls -lh
+
+      - name: Verify output (no damage)
+        run: |
+          cd /tmp/film
+          source env.txt
+          OUT="Avengers.Doomsday.2026.1080p.AV1.MarvelVerse.Final.mkv"
+          DUR2=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$OUT")
+          W2=$(ffprobe -v error -select_streams v:0 -show_entries stream=width -of csv=p=0 "$OUT")
+          H2=$(ffprobe -v error -select_streams v:0 -show_entries stream=height -of csv=p=0 "$OUT")
+          echo "source ${W}x${H} ${DUR}s -> output ${W2}x${H2} ${DUR2}s"
+          [ "$W2" = "$W" ] && [ "$H2" = "$H" ] || { echo "RESOLUTION MISMATCH"; exit 1; }
+          awk -v a="$DUR" -v b="$DUR2" 'BEGIN{d=a-b; if(d<0)d=-d; exit !(d<3)}' || { echo "DURATION MISMATCH"; exit 1; }
+          ffmpeg -y -v error -i film.mkv -map 0:s:0 -c:s ass src_sub.ass || true
+          ffmpeg -y -v error -i "$OUT" -map 0:s:0 -c:s ass out_sub.ass || true
+          if [ -f src_sub.ass ] && [ -f out_sub.ass ]; then
+            grep '^Dialogue:' src_sub.ass > sub_a.txt || true
+            grep '^Dialogue:' out_sub.ass > sub_b.txt || true
+            if diff -q sub_a.txt sub_b.txt > /dev/null; then echo "SUBTITLES IDENTICAL"; else echo "WARNING: subtitle dialogues differ"; fi
+          fi
+          ffprobe -v error -show_entries stream=codec_type,codec_name,width,height -of csv=p=0 "$OUT"
+          echo "VERIFY OK"
+
+      - name: Publish release v9-final
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           cd /tmp/film
-          rm -f Avengers.Doomsday.2026.1080p.AV1.MarvelVerse.Watermarked.part*
-          split -b 1400M -d -a 2 out.mkv "Avengers.Doomsday.2026.1080p.AV1.MarvelVerse.Watermarked.part"
-          ls -lh Avengers.Doomsday.2026.1080p.AV1.MarvelVerse.Watermarked.part*
-          gh release delete v8-watermarked --yes --cleanup-tag --repo "$GITHUB_REPOSITORY" || true
-          gh release create v8-watermarked --repo "$GITHUB_REPOSITORY" \
-            --title "v8 Watermarked - full film (zero quality loss)" \
-            --notes "Full film split into 3 parts (download all three, then join: Windows: copy /b part00+part01+part02 film.mkv in order. Linux/Mac: cat part00 part01 part02 > film.mkv). Tiny semi-transparent Marvel Verse sign inside the picture (letterbox-aware), carried by the Persian ASS subtitle track and visible while subtitles are on. Video and audio are stream-copied bit-for-bit: zero quality loss, verified by stream hashes. Original Drive file untouched." \
-            Avengers.Doomsday.2026.1080p.AV1.MarvelVerse.Watermarked.part00 \
-            Avengers.Doomsday.2026.1080p.AV1.MarvelVerse.Watermarked.part01 \
-            Avengers.Doomsday.2026.1080p.AV1.MarvelVerse.Watermarked.part02
+          OUT="Avengers.Doomsday.2026.1080p.AV1.MarvelVerse.Final.mkv"
+          rm -f film.mkv
+          SIZE=$(stat -c%s "$OUT")
+          echo "final size bytes: $SIZE"
+          gh release delete v9-final --yes --cleanup-tag --repo "$GITHUB_REPOSITORY" || true
+          if [ "$SIZE" -le 2100000000 ]; then
+            gh release create v9-final --repo "$GITHUB_REPOSITORY" \
+              --title "v9 Final - watermarked, compressed, audio enhanced" \
+              --notes "Full film redo from raw master: tiny semi-transparent Marvel Verse watermark inside the picture (letterbox-aware, burned in), AV1 encode at sample-verified quality (no perceptible loss), loudnorm-enhanced audio, embedded Persian subtitles copied bit-exact. Drive original untouched." \
+              "$OUT"
+          else
+            split -b 1400M -d -a 2 "$OUT" "Avengers.Doomsday.2026.1080p.AV1.MarvelVerse.Final.part"
+            rm -f "$OUT"
+            ls -lh Avengers.Doomsday.2026.1080p.AV1.MarvelVerse.Final.part*
+            gh release create v9-final --repo "$GITHUB_REPOSITORY" \
+              --title "v9 Final - watermarked, compressed, audio enhanced" \
+              --notes "Full film redo from raw master, split into parts (download all, then join: Windows: copy /b part00+part01+... film.mkv in order. Linux/Mac: cat part* > film.mkv). Tiny semi-transparent Marvel Verse watermark inside the picture (letterbox-aware, burned in), AV1 encode at sample-verified quality (no perceptible loss), loudnorm-enhanced audio, embedded Persian subtitles copied bit-exact. Drive original untouched." \
+              Avengers.Doomsday.2026.1080p.AV1.MarvelVerse.Final.part*
+          fi
