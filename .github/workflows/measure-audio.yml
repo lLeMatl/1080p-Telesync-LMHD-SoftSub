@@ -1,0 +1,48 @@
+name: Measure audio loudness (source vs final)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    name: Loudness before/after
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - name: Install ffmpeg
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+          ffmpeg -hide_banner -version | head -n 1
+
+      - name: Download and measure ORIGINAL (release v7)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p /tmp/orig && cd /tmp/orig
+          gh release download v7 --repo "$GITHUB_REPOSITORY" --dir .
+          ls -lh
+          if ls *.part* >/dev/null 2>&1; then cat *.part* > orig.mkv; else mv *.mkv orig.mkv; fi
+          ls -lh orig.mkv
+          echo "=== ORIGINAL loudnorm (target I=-14 TP=-1.5 LRA=11) ==="
+          ffmpeg -i orig.mkv -map 0:a:0 -af loudnorm=I=-14:TP=-1.5:LRA=11:print_format=json -f null - 2>loud_orig.txt || true
+          grep -A 14 '"input_i"' loud_orig.txt | tail -16
+          ffmpeg -i orig.mkv -map 0:a:0 -af volumedetect -f null - 2>&1 | grep -E 'mean_volume|max_volume' || true
+
+      - name: Download and measure FINAL (release v9-final)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p /tmp/fin && cd /tmp/fin
+          gh release download v9-final --repo "$GITHUB_REPOSITORY" --dir .
+          ls -lh
+          if ls *.part* >/dev/null 2>&1; then cat *.part* > final.mkv; else mv *.mkv final.mkv; fi
+          ls -lh final.mkv
+          echo "=== FINAL loudnorm (target I=-14 TP=-1.5 LRA=11) ==="
+          ffmpeg -i final.mkv -map 0:a:0 -af loudnorm=I=-14:TP=-1.5:LRA=11:print_format=json -f null - 2>loud_fin.txt || true
+          grep -A 14 '"input_i"' loud_fin.txt | tail -16
+          ffmpeg -i final.mkv -map 0:a:0 -af volumedetect -f null - 2>&1 | grep -E 'mean_volume|max_volume' || true
+          ffprobe -v error -show_entries stream=codec_type,codec_name,width,height,sample_rate,channels -show_entries format=duration,size -of default=noprint_wrappers=1 final.mkv
