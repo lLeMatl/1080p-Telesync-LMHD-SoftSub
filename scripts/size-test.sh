@@ -120,15 +120,59 @@ encode_one() {
   [ "$rc" -eq 0 ] && [ "$size" -gt 0 ]
 }
 
+vmaf_model_arg() {
+  # ffmpeg's libvmaf option changed from model_path= (<=7.x) to
+  # model=path=... (>=8). Detect from the filter help once.
+  if [ -f vmaf-opt.env ]; then
+    # shellcheck disable=SC1091
+    . ./vmaf-opt.env
+  fi
+  if [ -z "${VMAF_MODEL_ARG:-}" ]; then
+    local help_out
+    help_out=$("$FFMPEG_BIN" -hide_banner -h filter=libvmaf 2>&1 || true)
+    if echo "$help_out" | grep -q "model_path"; then
+      VMAF_MODEL_ARG="model_path=${VMAF_MODEL}"
+    else
+      VMAF_MODEL_ARG="model=path=${VMAF_MODEL}"
+    fi
+    echo "VMAF_MODEL_ARG=$VMAF_MODEL_ARG" > vmaf-opt.env
+  fi
+  echo "$VMAF_MODEL_ARG"
+}
+
+vmaf_probe() {
+  log "probing libvmaf filter with the model file (2 s synthetic) ..."
+  : > vmaf-probe.txt
+  local marg rc=0
+  marg=$(vmaf_model_arg)
+  echo "model arg: $marg" | tee -a vmaf-probe.txt
+  "$FFMPEG_BIN" -hide_banner -loglevel info -y \
+    -f lavfi -i testsrc2=size=320x180:rate=30:duration=2 \
+    -f lavfi -i testsrc2=size=320x180:rate=30:duration=2 \
+    -filter_complex "[0:v][1:v]libvmaf=${marg}:log_path=vmaf-probe.json:log_fmt=json" \
+    -f null - > vmaf-probe.log 2>&1 || rc=$?
+  echo "vmaf probe rc=$rc model=$VMAF_MODEL ffmpeg=$FFMPEG_BIN" | tee -a vmaf-probe.txt
+  if [ "$rc" -eq 0 ] && [ -f vmaf-probe.json ]; then
+    echo "LIBVMAF_OK=yes" >> vmaf-probe.txt
+  else
+    echo "LIBVMAF_OK=no" >> vmaf-probe.txt
+    grep -iE "error|fail|invalid|no such|unable" vmaf-probe.log | head -5 >> vmaf-probe.txt || true
+  fi
+  cat vmaf-probe.txt
+}
+
 vmaf_one() {
   local name="$1"
   local enc="cand-${name}.mkv"
   [ -f "$enc" ] || { log "vmaf $name: encoded file missing, skipping"; return 0; }
   log "vmaf $name vs source segment ..."
-  "$FFMPEG_BIN" -hide_banner -loglevel error -y \
-    -i "$enc" -ss "$SEG_START" -i source.mkv \
-    -filter_complex "[0:v][1:v]libvmaf=model_path=${VMAF_MODEL}:log_path=vmaf-${name}.json:log_fmt=json:n_threads=4" \
-    -frames:v 999999 -f null - 2> "vmaf-${name}.stderr" || true
+  local lim=$((SEG_DUR + 5)) marg
+  marg=$(vmaf_model_arg)
+  "$FFMPEG_BIN" -hide_banner -loglevel info -y \
+    -t "$lim" -i "$enc" \
+    -ss "$SEG_START" -t "$lim" -i source.mkv \
+    -filter_complex "[0:v]format=yuv420p10le[a];[1:v]format=yuv420p10le[b];[a][b]libvmaf=${marg}:log_path=vmaf-${name}.json:log_fmt=json" \
+    -f null - 2> "vmaf-${name}.stderr" || true
   if [ -f "vmaf-${name}.json" ]; then
     python3 -c "
 import json,sys
@@ -175,6 +219,18 @@ try:
     probe = open("grain-probe.txt").read().strip()
 except Exception:
     pass
+vprobe = ""
+try:
+    vprobe = open("vmaf-probe.txt").read().strip()
+except Exception:
+    pass
+verr = ""
+if not os.path.exists("vmaf-C0.json"):
+    try:
+        tail = open("vmaf-C0.stderr").read().strip().splitlines()[-5:]
+        verr = "\n".join(tail)
+    except Exception:
+        pass
 out = [
     "# Size-reduction test: smaller encode at equal quality?",
     "",
@@ -187,6 +243,12 @@ out = [
     "",
     "```",
     probe,
+    "```",
+    "",
+    "## libvmaf probe",
+    "",
+    "```",
+    vprobe,
     "```",
     "",
     "## Results",
@@ -211,6 +273,9 @@ out += [
     "re-synthesize grain: large bitrate savings with similar perceived quality.",
     "",
 ]
+if verr:
+    out += ["## VMAF failure diagnostic (vmaf-C0.stderr tail)", "", "```", verr, "```", ""]
+]
 txt = "\n".join(out)
 open("SIZE-TEST-REPORT.md", "w", encoding="utf-8").write(txt)
 print(txt)
@@ -223,10 +288,11 @@ main() {
     install-tools) shift; install_tools "$@" ;;
     download-source) shift; download_source "$@" ;;
     grain-probe) shift; grain_probe "$@" ;;
+    vmaf-probe) shift; vmaf_probe "$@" ;;
     encode-one) shift; encode_one "$@" ;;
     vmaf-one) shift; vmaf_one "$@" ;;
     assemble-report) shift; assemble_report "$@" ;;
-    *) echo "usage: size-test.sh <install-tools|download-source|grain-probe|encode-one NAME PRESET CRF GRAIN|vmaf-one NAME|assemble-report>" >&2; exit 2 ;;
+    *) echo "usage: size-test.sh <install-tools|download-source|grain-probe|vmaf-probe|encode-one NAME PRESET CRF GRAIN|vmaf-one NAME|assemble-report>" >&2; exit 2 ;;
   esac
 }
 

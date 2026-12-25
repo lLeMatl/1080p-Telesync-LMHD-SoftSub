@@ -79,6 +79,10 @@ jobs:
         if: ${{ !cancelled() }}
         continue-on-error: true
         run: bash scripts/size-test.sh grain-probe
+      - name: Probe libvmaf filter + model
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: bash scripts/size-test.sh vmaf-probe
       - name: Encode C0 (preset4 CRF15 = current recipe)
         if: ${{ !cancelled() }}
         continue-on-error: true
@@ -128,6 +132,9 @@ jobs:
             SIZE-TEST-REPORT.md
             results.tsv
             grain-probe.txt
+            vmaf-probe.txt
             vmaf-C*.json
+            vmaf-C*.stderr
+            cand-C*.mkv
           if-no-files-found: warn
           retention-days: 7
