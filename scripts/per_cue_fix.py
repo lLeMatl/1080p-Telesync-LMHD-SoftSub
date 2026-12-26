@@ -165,7 +165,7 @@ def main():
             print(f"::notice title=percue-phrase::#{i+1} {fmt_t(cues[i][0])} -> {fmt_t(new_s[i])} "
                   f"cat={cats[i]} delta={deltas[i]:+.2f}")
             break
-    fixed = sum(1 for c in cats if c.endswith("FIX"))
+    fixed = sum(1 for c in cats if c.endswith("FIX") or c == "BLINDREG")
     print(f"PERCUE total={n} fixed={fixed} cats={counts} intro_shift={intro_shift:.2f}")
 
 

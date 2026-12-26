@@ -49,7 +49,7 @@ jobs:
         run: |
           set +e
           cd /tmp/work
-          python3 "$GITHUB_WORKSPACE/scripts/per_cue_fix.py" raw_audio.wav final_v11.srt corrected.srt 2>fix.err | tee fix.out
+          python3 "$GITHUB_WORKSPACE/scripts/per_cue_fix.py" raw_audio.wav stageA2.srt corrected.srt 2>fix.err | tee fix.out
           EC=${PIPESTATUS[0]}
           echo "::notice title=percue-exit::exit=$EC"
           if [ "$EC" != "0" ]; then
