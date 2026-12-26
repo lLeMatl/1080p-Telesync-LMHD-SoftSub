@@ -1,0 +1,61 @@
+name: Diagnose playback lag (stream spec, duplicate frames, decode cost)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  diagnose:
+    name: Lag cause analysis for delivered v11 file
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install ffmpeg
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+          ffmpeg -hide_banner -version | head -n 1
+
+      - name: Download v11-final and join parts
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          mkdir -p /tmp/work && cd /tmp/work
+          gh release download v11-final --repo "$GITHUB_REPOSITORY" --dir .
+          cat *.part* > v11.mkv
+          ls -lh v11.mkv
+
+      - name: Full stream probe of delivered file
+        run: |
+          cd /tmp/work
+          ffprobe -v error -show_entries stream=codec_name,codec_type,profile,level,width,height,pix_fmt,avg_frame_rate,r_frame_rate,bit_rate,nb_frames,refs,has_b_frames -show_entries format=duration,size,bit_rate -of default=noprint_wrappers=1 v11.mkv > probe_full.txt
+          echo "::notice title=probe-full::$(tr '\n' ';' < probe_full.txt | cut -c1-1700)"
+
+      - name: Duplicate frame analysis on three samples
+        run: |
+          cd /tmp/work
+          dupcount() {
+            ffmpeg -ss "$1" -i v11.mkv -t 90 -map 0:v:0 -f framemd5 - 2>/dev/null | awk -F',' '{h=$NF; gsub(/ /,"",h); tot++; if(h==prev) dup++; prev=h} END{printf "frames=%d dup=%d ratio=%.3f", tot, dup, (tot>0?dup/tot:0)}'
+          }
+          echo "::notice title=dup-offset300::$(dupcount 300)"
+          echo "::notice title=dup-offset3600::$(dupcount 3600)"
+          echo "::notice title=dup-offset7800::$(dupcount 7800)"
+
+      - name: Decode speed benchmark (single thread and default)
+        run: |
+          cd /tmp/work
+          bench() {
+            LABEL="$1"; shift
+            S=$(date +%s.%N)
+            ffmpeg "$@" -ss 2000 -i v11.mkv -t 10 -map 0:v:0 -f null - 2>/dev/null
+            E=$(date +%s.%N)
+            python3 -c "s=float('$S'); e=float('$E'); d=e-s; print(f'{d:.2f}s for 600 frames = {600/d:.1f} fps decode')"
+            echo "::notice title=decode-$LABEL::elapsed=$(python3 -c "print(f'{float(\"$E\")-float(\"$S\"):.2f}s')")"
+          }
+          bench single -threads 1
+          bench multi
