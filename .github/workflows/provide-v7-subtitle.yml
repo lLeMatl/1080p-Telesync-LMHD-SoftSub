@@ -10,15 +10,20 @@ jobs:
       - name: Copy current synced subtitle to V7 filename and upload to v11-final
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
-          set -e
+          set +e
           mkdir -p /tmp/work && cd /tmp/work
           SRC="Avengers.Doomsday.2026.1080p.Telesync.MarvelVerse.synced.srt"
-          gh release download v11-final --pattern "$SRC" --dir .
+          gh release download v11-final --pattern "$SRC" --dir . >dl.out 2>dl.err; EC=$?
+          echo "::notice title=download::exit=$EC err=$(cat dl.err | tr '\n' ';' | cut -c1-900)"
+          if [ "$EC" != "0" ]; then exit 1; fi
           ls -lh "$SRC"
           CUES=$(grep -c -- '-->' "$SRC")
           CR=$(grep -ci 'marvelverse' "$SRC" || true)
           echo "::notice title=source-check::cues=$CUES credit_matches=$CR"
           cp "$SRC" "Avengers.Doomsday.2026.V7.1080p.srt"
-          gh release upload v11-final "Avengers.Doomsday.2026.V7.1080p.srt" --clobber
+          gh release upload v11-final "Avengers.Doomsday.2026.V7.1080p.srt" --clobber >ul.out 2>ul.err; EC=$?
+          echo "::notice title=upload::exit=$EC err=$(cat ul.err | tr '\n' ';' | cut -c1-900)"
+          if [ "$EC" != "0" ]; then exit 1; fi
           echo "::notice title=published::Avengers.Doomsday.2026.V7.1080p.srt uploaded to v11-final"
