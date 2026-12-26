@@ -1,0 +1,64 @@
+name: Verify v11 subtitle sync with Silero neural VAD (residual offsets)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Silero VAD residual-offset measurement for v11 subtitle
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install ffmpeg, ffsubsync and CPU PyTorch (for Silero VAD)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+          python3 -m pip install --user ffsubsync==0.5.1
+          python3 -m pip install --user torch --index-url https://download.pytorch.org/whl/cpu
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          ffmpeg -hide_banner -version | head -n 1
+          python3 -c "import torch; print('torch', torch.__version__)"
+          "$HOME/.local/bin/ffsubsync" -v || true
+
+      - name: Download raw (Dasan) and v11-final; join v11; extract raw wav + v11 subtitle
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          mkdir -p /tmp/work && cd /tmp/work
+          curl -L --fail --retry 3 -o raw.mkv "https://dasan.ir/account/direct_download/15861913/7ccda97c70a0fd7b85b37b061a702c6105a84387720699546256df682fe18582/Avengers.Doomsday.2026.1080p.WEB-DL.LMHD.SoftSub.MarvelVerse.mkv"
+          mkdir -p dl_v11
+          gh release download v11-final --repo "$GITHUB_REPOSITORY" --dir dl_v11
+          cat dl_v11/*.part* > v11.mkv
+          cp dl_v11/*.synced.srt final_v11.srt
+          ffmpeg -y -v error -i raw.mkv -map 0:a:0 -ac 1 -ar 16000 -c:a pcm_s16le raw_audio.wav
+          TELE="$GITHUB_WORKSPACE/assets/subtitles/Avengers.Doomsday.2026.1080p.Telesync.MarvelVerse.srt"
+          python3 "$GITHUB_WORKSPACE/scripts/filter_credits.py" "$TELE" clean.srt
+          ls -lh raw.mkv v11.mkv raw_audio.wav final_v11.srt clean.srt
+          echo "::notice title=inputs::v11_cues=$(grep -c '\-\->' final_v11.srt) clean_cues=$(grep -c '\-\->' clean.srt)"
+
+      - name: Silero/WebRTC residual offsets for v11 subtitle (and original baseline)
+        run: |
+          cd /tmp/work
+          export PATH="$HOME/.local/bin:$PATH"
+          strip_notes() { sed 's/\x1b\[[0-9;]*m//g' "$1" | grep -E 'score:|offset seconds:|split alignment|cue\(s\) offset|total of speech|Error|error:' | tr '\n' ';' | cut -c1-1400; }
+          echo "--- residual check: v11 subtitle (should be ~0 if sync is correct) ---"
+          ffsubsync raw_audio.wav -i final_v11.srt -o res_raw_global.srt --max-offset-seconds 60 --vad silero 2>res1.log || true
+          echo "::notice title=resid-raw-global-silero::$(strip_notes res1.log)"
+          ffsubsync raw_audio.wav -i final_v11.srt -o res_raw_piece.srt --max-offset-seconds 60 --split-penalty=7 --vad silero 2>res2.log || true
+          echo "::notice title=resid-raw-piecewise-silero::$(strip_notes res2.log)"
+          ffsubsync v11.mkv -i final_v11.srt -o res_v11_piece.srt --max-offset-seconds 60 --split-penalty=7 --vad silero 2>res3.log || true
+          echo "::notice title=resid-v11-piecewise-silero::$(strip_notes res3.log)"
+          ffsubsync raw_audio.wav -i final_v11.srt -o res_raw_webrtc.srt --max-offset-seconds 60 2>res4.log || true
+          echo "::notice title=resid-raw-global-webrtc::$(strip_notes res4.log)"
+          echo "--- baseline: original Telesync subtitle through Silero (what offset does it need?) ---"
+          ffsubsync raw_audio.wav -i clean.srt -o base_raw_global.srt --max-offset-seconds 60 --vad silero 2>base1.log || true
+          echo "::notice title=baseline-raw-global-silero::$(strip_notes base1.log)"
+          ffsubsync raw_audio.wav -i clean.srt -o base_raw_piece.srt --max-offset-seconds 60 --split-penalty=7 --vad silero 2>base2.log || true
+          echo "::notice title=baseline-raw-piecewise-silero::$(strip_notes base2.log)"
+          ls -lh res_*.srt base_*.srt 2>/dev/null || true
