@@ -52,9 +52,11 @@ def read_wav16(path):
 
 
 def speech_activity(x, sr=16000):
-    model = torch.hub.load("/tmp/silero-vad", "silero_vad", source="local",
-                           force_reload=False, onnx=False)
-    model.reset_states()
+    loaded = torch.hub.load("/tmp/silero-vad", "silero_vad", source="local",
+                            force_reload=False, onnx=False)
+    model = loaded[0] if isinstance(loaded, tuple) else loaded
+    if hasattr(model, "reset_states"):
+        model.reset_states()
     wav_t = torch.from_numpy(np.ascontiguousarray(x, dtype=np.float32))
     segs = get_speech_timestamps(
         wav_t, model, sampling_rate=sr, threshold=0.5,
