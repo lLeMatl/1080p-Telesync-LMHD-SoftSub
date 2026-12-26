@@ -133,6 +133,14 @@ def main():
             print(f"::notice title=psync-{label}::no buckets cues={len(cues)}")
             print(f"{label.upper()} cues={len(cues)} mean_corr=0.000 median_lag=0.000 median_abs_lag=99.000")
             continue
+        try:
+            with open(f"{label}_buckets.csv", "w", encoding="utf-8") as fh:
+                fh.write("start,lag,corr\n")
+                starts = [int(n.split("=")[0][1:-1]) for n in notes]
+                for st, lg, cr in zip(starts, lags, corrs):
+                    fh.write(f"{st},{lg:.3f},{cr:.4f}\n")
+        except Exception:
+            pass
         lags_arr = np.array(lags)
         mean_corr = float(np.mean(corrs))
         med_lag = float(np.median(lags_arr))
