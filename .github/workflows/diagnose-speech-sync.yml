@@ -1,0 +1,46 @@
+name: Diagnose subtitle vs speech sync
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  diagnose:
+    name: Speech onset alignment
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install ffmpeg
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+          ffmpeg -hide_banner -version | head -n 1
+
+      - name: Download joined film, extract mono audio
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          mkdir -p /tmp/work && cd /tmp/work
+          gh release download v9-final --repo "$GITHUB_REPOSITORY" --dir .
+          ls -lh
+          cat *.part* > joined.mkv
+          ls -lh joined.mkv
+          ffmpeg -y -v error -i joined.mkv -map 0:a:0 -ac 1 -ar 16000 -c:a pcm_s16le audio.wav
+          ls -lh audio.wav
+
+      - name: Silence detection (speech segments)
+        run: |
+          cd /tmp/work
+          ffmpeg -y -v info -i audio.wav -af silencedetect=noise=-35dB:d=0.30 -f null - 2>silence.log || true
+          grep -c silence_start silence.log || true
+          head -n 5 silence.log | tail -n 5
+
+      - name: Measure cue-to-speech offset fit
+        run: |
+          cd /tmp/work
+          python3 "$GITHUB_WORKSPACE/scripts/measure_speech_sync.py" silence.log "$GITHUB_WORKSPACE/assets/subtitles/Avengers.Doomsday.2026.Farsi.srt"
