@@ -55,7 +55,8 @@ jobs:
           PY
           ffmpeg -hide_banner -version | head -n 1 >> "$GITHUB_STEP_SUMMARY"
           python3 -c "import torch; print('torch', torch.__version__)" >> "$GITHUB_STEP_SUMMARY"
-          python3 -c "import torch; m=torch.hub.load('/tmp/silero-vad','silero_vad',source='local'); print('silero local load: OK')" >> "$GITHUB_STEP_SUMMARY" 2>&1
+          PF=0; python3 -c "import torch; m=torch.hub.load('/tmp/silero-vad','silero_vad',source='local'); print('silero local load: OK')" > /tmp/pf.txt 2>&1 || PF=$?
+          echo "::notice title=silero-preflight::exit=$PF $(sed 's/\x1b\[[0-9;]*m//g' /tmp/pf.txt | tail -n 6 | tr '\n' ';' | cut -c1-800)"
           ffmpeg -y -v error -f lavfi -i "sine=frequency=220:duration=20" -ac 1 -ar 16000 /tmp/smoke.wav
           printf '1\n00:00:02,000 --> 00:00:05,000\ntest\n\n' > /tmp/smoke.srt
           SEC=0; python3 /tmp/ffs.py /tmp/smoke.wav -i /tmp/smoke.srt -o /tmp/smoke_out.srt --vad silero 2>/tmp/smoke.log || SEC=$?
@@ -99,7 +100,11 @@ jobs:
                 sed 's/\x1b\[[0-9;]*m//g' "$OUTLOG" | tail -n 20
               fi
             } >> "$GITHUB_STEP_SUMMARY"
-            OFF=$(sed 's/\x1b\[[0-9;]*m//g' "$OUTLOG" | grep -E 'offset seconds:|cue\(s\) offset' | tr '\n' ';' | cut -c1-300)
+            OFF=$(sed 's/\x1b\[[0-9;]*m//g' "$OUTLOG" | grep -E 'score:|offset seconds:|split alignment|cue\(s\) offset|total of speech' | tr '\n' ';' | cut -c1-700)
+            if [ -z "$OFF" ]; then
+              OFF=$(sed 's/\x1b\[[0-9;]*m//g' "$OUTLOG" | tail -n 18 | tr '\n' ';' | cut -c1-1400)
+            fi
+            [ -n "$OFF" ] || OFF="(empty log)"
             echo "::notice title=$TITLE::exit=$EC $OFF"
           }
           echo "## Residual check: v11 subtitle (should be ~0 if sync is correct)" >> "$GITHUB_STEP_SUMMARY"
