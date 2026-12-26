@@ -1,0 +1,135 @@
+name: Sync Telesync subtitle to 2GB final with ffsubsync (video/audio copy)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    name: ffsubsync Telesync subtitle, remux v9-final, publish v11-final
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install ffmpeg and ffsubsync
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+          python3 -m pip install --user ffsubsync==0.5.1
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          ffmpeg -hide_banner -version | head -n 1
+          "$HOME/.local/bin/ffsubsync" -v || true
+
+      - name: Download raw (Dasan) and v9-final; join v9; extract raw audio wav
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          mkdir -p /tmp/work && cd /tmp/work
+          curl -L --fail --retry 3 -o raw.mkv "https://dasan.ir/account/direct_download/15861913/7ccda97c70a0fd7b85b37b061a702c6105a84387720699546256df682fe18582/Avengers.Doomsday.2026.1080p.WEB-DL.LMHD.SoftSub.MarvelVerse.mkv"
+          mkdir -p dl_v9
+          gh release download v9-final --repo "$GITHUB_REPOSITORY" --dir dl_v9
+          cat dl_v9/*.part* > v9.mkv
+          ffmpeg -y -v error -i raw.mkv -map 0:a:0 -ac 1 -ar 16000 -c:a pcm_s16le raw_audio.wav
+          ls -lh raw.mkv v9.mkv raw_audio.wav
+          echo "::notice title=inputs::raw_size=$(stat -c%s raw.mkv) v9_size=$(stat -c%s v9.mkv) wav_size=$(stat -c%s raw_audio.wav)"
+
+      - name: Remove credit cues from Telesync subtitle; score baseline
+        run: |
+          set -e
+          cd /tmp/work
+          TELE="$GITHUB_WORKSPACE/assets/subtitles/Avengers.Doomsday.2026.1080p.Telesync.MarvelVerse.srt"
+          OUT=$(python3 "$GITHUB_WORKSPACE/scripts/filter_credits.py" "$TELE" clean.srt 2>&1)
+          echo "::notice title=credits-clean::$(echo "$OUT" | tr '\n' ';' | cut -c1-1400)"
+          python3 "$GITHUB_WORKSPACE/scripts/score_sync.py" raw_audio.wav clean.srt baseline | tee score_baseline.out | cut -c1-400
+
+      - name: Run ffsubsync candidates (global/raw, piecewise/raw, piecewise/v9)
+        run: |
+          cd /tmp/work
+          export PATH="$HOME/.local/bin:$PATH"
+          strip_notes() { sed 's/\x1b\[[0-9;]*m//g' "$1" | grep -E 'score:|offset seconds:|split alignment|cue\(s\) offset|speech segments' | tr '\n' ';' | cut -c1-1200; }
+          ffsubsync raw_audio.wav -i clean.srt -o cand_global.srt --max-offset-seconds 60 2>ff_global.log || true
+          echo "::notice title=ffsubsync-global::$(strip_notes ff_global.log)"
+          ffsubsync raw_audio.wav -i clean.srt -o cand_piecewise.srt --max-offset-seconds 60 --split-penalty=7 2>ff_piecewise.log || true
+          echo "::notice title=ffsubsync-piecewise::$(strip_notes ff_piecewise.log)"
+          ffsubsync v9.mkv -i clean.srt -o cand_v9.srt --max-offset-seconds 60 --split-penalty=7 2>ff_v9.log || true
+          echo "::notice title=ffsubsync-v9::$(strip_notes ff_v9.log)"
+          ls -lh cand_*.srt 2>/dev/null || true
+          [ -f cand_global.srt ] || [ -f cand_piecewise.srt ] || [ -f cand_v9.srt ]
+
+      - name: Score candidates on raw audio and pick the best
+        run: |
+          set -e
+          cd /tmp/work
+          for L in global piecewise v9; do
+            if [ -f cand_$L.srt ]; then
+              python3 "$GITHUB_WORKSPACE/scripts/score_sync.py" raw_audio.wav cand_$L.srt cand-$L > score_$L.out 2>&1 || true
+              echo "::notice title=score-$L::$(grep -E 'score-fit|score-buckets' score_$L.out | tr '\n' ';' | cut -c1-1400)"
+            fi
+          done
+          BEST=$(python3 - <<'PY'
+          import glob, re, sys
+          best, bestv = "", -1e18
+          for f in sorted(glob.glob("score_*.out")):
+              if "baseline" in f:
+                  continue
+              txt = open(f, encoding="utf-8", errors="ignore").read()
+              m = re.findall(r"combined=(-?[0-9.]+)", txt)
+              if m:
+                  v = float(m[-1])
+                  name = f[len("score_"):-len(".out")]
+                  if v > bestv:
+                      bestv, best = v, name
+          print(best)
+          PY
+          )
+          echo "::notice title=best-candidate::$BEST"
+          [ -n "$BEST" ]
+          cp cand_$BEST.srt chosen.srt
+          OUT=$(python3 "$GITHUB_WORKSPACE/scripts/filter_credits.py" chosen.srt final.srt 2>&1)
+          echo "::notice title=final-credits-check::$(echo "$OUT" | tr '\n' ';' | cut -c1-800)"
+          python3 "$GITHUB_WORKSPACE/scripts/score_sync.py" raw_audio.wav final.srt FINAL | grep -E 'score-fit|score-buckets|total=' | tr '\n' ';' | cut -c1-1600
+
+      - name: Remux v9 video/audio (copy) with synced subtitle; verify
+        run: |
+          set -e
+          cd /tmp/work
+          OUT="Avengers.Doomsday.2026.1080p.AV1.MarvelVerse.Final.mkv"
+          ffmpeg -y -v error -i v9.mkv -i final.srt -map 0:v:0 -map 0:a:0 -map 1:0 -c:v copy -c:a copy -c:s srt -metadata:s:0 language=per -disposition:s:0 default "$OUT"
+          D1=$(ffprobe -v error -show_entries format=duration -of csv=p=0 v9.mkv)
+          D2=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$OUT")
+          python3 -c "import sys; d=abs(float('$D1')-float('$D2')); print(f'duration v9=$D1 new=$D2 diff={d:.3f}'); sys.exit(0 if d<3 else 1)"
+          HV1=$(ffmpeg -v error -i v9.mkv -map 0:v:0 -c copy -f md5 - 2>/dev/null | grep MD5 | cut -d= -f2)
+          HV2=$(ffmpeg -v error -i "$OUT" -map 0:v:0 -c copy -f md5 - 2>/dev/null | grep MD5 | cut -d= -f2)
+          echo "::notice title=video-packets::v9=$HV1 new=$HV2 identical=$([ "$HV1" = "$HV2" ] && echo yes || echo NO)"
+          [ "$HV1" = "$HV2" ]
+          HA1=$(ffmpeg -v error -i v9.mkv -map 0:a:0 -c copy -f md5 - 2>/dev/null | grep MD5 | cut -d= -f2)
+          HA2=$(ffmpeg -v error -i "$OUT" -map 0:a:0 -c copy -f md5 - 2>/dev/null | grep MD5 | cut -d= -f2)
+          echo "::notice title=audio-packets::v9=$HA1 new=$HA2 identical=$([ "$HA1" = "$HA2" ] && echo yes || echo NO)"
+          [ "$HA1" = "$HA2" ]
+          ffmpeg -y -v error -i "$OUT" -map 0:s:0 check.srt
+          CNT=$(grep -c '\-\->' check.srt)
+          FIRST=$(grep -m1 '\-\->' check.srt)
+          LAST=$(grep '\-\->' check.srt | tail -n 1)
+          MD5SUM=$(md5sum "$OUT" | cut -d' ' -f1)
+          echo "::notice title=verify::subtitle_cues=$CNT first=$FIRST last=$LAST duration=$D2 size=$(stat -c%s "$OUT") md5=$MD5SUM"
+          [ "$CNT" -ge 1700 ]
+
+      - name: Publish release v11-final (split parts + synced SRT)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          cd /tmp/work
+          OUT="Avengers.Doomsday.2026.1080p.AV1.MarvelVerse.Final.mkv"
+          SRTNAME="Avengers.Doomsday.2026.1080p.Telesync.MarvelVerse.synced.srt"
+          cp final.srt "$SRTNAME"
+          gh release delete v11-final --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes || true
+          mkdir -p rel
+          split -b 1400M -d -a 2 "$OUT" "rel/Avengers.Doomsday.2026.1080p.AV1.MarvelVerse.Final.part"
+          ls -lh rel "$SRTNAME"
+          gh release create v11-final rel/* "$SRTNAME" --repo "$GITHUB_REPOSITORY" --title "v11-final (Telesync subtitle synced with ffsubsync, credits removed)" --notes "Same video and audio as v9-final (stream copy, bit-identical). The Telesync Persian subtitle was synced to the film audio with ffsubsync (global and piecewise candidates scored against the original Dasan audio track; best alignment chosen) and all fansub credit cues were removed. Join the parts in order to get the complete MKV."
+          echo "::notice title=published::release v11-final created"
