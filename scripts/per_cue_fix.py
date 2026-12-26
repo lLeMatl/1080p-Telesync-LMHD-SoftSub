@@ -103,7 +103,9 @@ def main():
         else:
             cats[i] = "BLIND"
 
-    # Intro regional shift for cues before the first intro_idx = []
+    # Intro regional shift for cues before the first detected segment.
+    intro_shift = 0.0
+    intro_idx = []
     if len(starts) and early_deltas_180:
         intro_shift = float(np.clip(np.median(early_deltas_180), 0.5, 2.0))
         first_seg = float(starts[0])

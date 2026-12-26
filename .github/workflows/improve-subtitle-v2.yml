@@ -42,7 +42,22 @@ jobs:
           cp dl_v11/*.synced.srt final_v11.srt
           ffmpeg -y -v error -i raw.mkv -map 0:a:0 -ac 1 -ar 16000 -c:a pcm_s16le raw_audio.wav
           ffmpeg -y -v error -i v11.mkv -map 0:a:0 -ac 1 -ar 16000 -c:a pcm_s16le v11_audio.wav
-          ls -lh raw_audio.wav v11_audio.wav v11.mkv final_v11.srt
+          TELE="$GITHUB_WORKSPACE/assets/subtitles/Avengers.Doomsday.2026.1080p.Telesync.MarvelVerse.srt"
+          python3 "$GITHUB_WORKSPACE/scripts/filter_credits.py" "$TELE" clean.srt
+          python3 - <<'PY'
+          import os, sys
+          sys.path.insert(0, os.environ["GITHUB_WORKSPACE"] + "/scripts")
+          from correct_subtitle import parse_srt, fmt
+          A = 0.0009687
+          B = -0.816
+          cues = parse_srt("clean.srt")
+          with open("stageA2.srt", "w", encoding="utf-8") as f:
+              for i, (s, e, body) in enumerate(cues, 1):
+                  sh = A * s + B
+                  f.write(f"{i}\n{fmt(max(0.0, s + sh))} --> {fmt(max(0.001, e + sh))}\n{body}\n\n")
+          print("stageA2 rebuilt cues=", len(cues))
+          PY
+          ls -lh raw_audio.wav v11_audio.wav v11.mkv final_v11.srt clean.srt stageA2.srt
           echo "::notice title=inputs::v11_cues=$(grep -c '\-\->' final_v11.srt)"
 
       - name: Per-cue pass 2 with blind-regional correction
