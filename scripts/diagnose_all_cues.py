@@ -73,7 +73,9 @@ def classify(cues, segs):
                 cat = "LATE"
         elif next_start is not None:
             delta_next = float(next_start - s)
-            if delta_next > 0.75:
+            if delta_next > 5.0:
+                cat = "BLIND"
+            elif delta_next > 0.75:
                 cat = "EARLY"
         rows.append({
             "idx": i + 1, "start": s, "end": e, "cat": cat,
@@ -87,10 +89,11 @@ def report(label, rows):
     total = len(rows)
     early = [r for r in rows if r["cat"] == "EARLY"]
     late = [r for r in rows if r["cat"] == "LATE"]
-    early50 = [r for r in rows if r["delta_next"] is not None and r["delta_next"] > 0.5]
-    ok = total - len(early) - len(late)
+    early50 = [r for r in rows if r["delta_next"] is not None and 0.5 < r["delta_next"] <= 5.0]
+    blind = [r for r in rows if r["cat"] == "BLIND"]
+    ok = total - len(early) - len(late) - len(blind)
     print(f"::notice title=all-summary-{label}::total={total} early={len(early)} "
-          f"early50={len(early50)} late={len(late)} ok={ok}")
+          f"early50={len(early50)} late={len(late)} blind={len(blind)} ok={ok}")
     blocks = []
     for b in range(0, 8500, 600):
         inb = [r for r in rows if b <= r["start"] < b + 600]
