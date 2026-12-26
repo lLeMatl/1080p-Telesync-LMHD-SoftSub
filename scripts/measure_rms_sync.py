@@ -15,7 +15,7 @@ import statistics
 import sys
 
 PTS_RE = re.compile(r"pts_time[:=]([0-9.eE+-]+)")
-RMS_RE = re.compile(r"RMS_level=([\-0-9.]+|inf)")
+RMS_RE = re.compile(r"RMS_level=(-inf|inf|[\-0-9.]+)")
 
 
 def parse_rms(path):
@@ -35,7 +35,10 @@ def parse_rms(path):
                 if pts and cur == pts[-1][0]:
                     continue
                 v = m.group(1)
-                db = -120.0 if v in ("inf", "-inf") else float(v)
+                try:
+                    db = -120.0 if v in ("inf", "-inf") else float(v)
+                except ValueError:
+                    continue
                 pts.append((cur, db))
     return pts
 

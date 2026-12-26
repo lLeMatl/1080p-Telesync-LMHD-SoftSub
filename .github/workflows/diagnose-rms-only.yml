@@ -1,0 +1,50 @@
+name: Diagnose speech RMS sync only (v9 vs v7)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  diagnose:
+    name: RMS speech fit v9/v7 + packet counts
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install ffmpeg
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+          ffmpeg -hide_banner -version | head -n 1
+
+      - name: Download v9-final and v7, join parts
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          mkdir -p /tmp/work && cd /tmp/work
+          mkdir -p dl_v9 dl_v7
+          gh release download v9-final --repo "$GITHUB_REPOSITORY" --dir dl_v9
+          gh release download v7 --repo "$GITHUB_REPOSITORY" --dir dl_v7
+          cat dl_v9/*.part* > v9.mkv
+          cat dl_v7/*.part* > v7.mkv
+          ls -lh v9.mkv v7.mkv
+          for L in v9 v7; do
+            NP=$(ffprobe -v error -count_packets -select_streams v:0 -show_entries stream=nb_read_packets,avg_frame_rate,r_frame_rate -of csv=p=0 $L.mkv | tr '\n' ';')
+            echo "::notice title=packets-$L::$NP"
+          done
+
+      - name: Speech RMS sync fit for v9 and v7
+        run: |
+          cd /tmp/work
+          for L in v9 v7; do
+            ffmpeg -y -v error -i $L.mkv -map 0:a:0 -ac 1 -ar 16000 -c:a pcm_s16le ${L}_audio.wav || true
+            ffmpeg -y -v error -i $L.mkv -map 0:s:0 sub_$L.srt || true
+            ffmpeg -y -v info -i ${L}_audio.wav -af asetnsamples=n=1600,astats=metadata=1,ametadata=print:file=rms_$L.txt -f null - 2>rms_$L.log || true
+            echo "::notice title=rmsfile-$L::size=$(stat -c%s rms_$L.txt 2>/dev/null || echo MISSING)"
+            OUT=$(python3 "$GITHUB_WORKSPACE/scripts/measure_rms_sync.py" rms_$L.txt sub_$L.srt $L 2>&1 || true)
+            echo "::notice title=rmsrun-$L::$(echo "$OUT" | tr '\n' ';' | cut -c1-1200)"
+          done
