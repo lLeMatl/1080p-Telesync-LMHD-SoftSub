@@ -34,13 +34,15 @@ jobs:
           cat dl_v7/*.part* > v7.mkv
           ls -lh raw.mkv v9.mkv v7.mkv
           stat -c '%n %s' raw.mkv v9.mkv v7.mkv
+          ffprobe -v error -show_entries stream=codec_type,codec_name,start_time,duration,avg_frame_rate,r_frame_rate -show_entries format=duration,start_time,size -of default=noprint_wrappers=1 raw.mkv > probe_raw_full.txt
+          echo "::notice title=probe-raw-full::$(tr '\n' ';' < probe_raw_full.txt)"
 
       - name: Probe durations and per-stream start times
         run: |
           set -e
           cd /tmp/work
           for L in raw v9 v7; do
-            ffprobe -v error -show_entries stream=codec_type,codec_name,start_time,duration -show_entries format=duration,start_time -of default=noprint_wrappers=1 $L.mkv > probe_$L.txt
+            ffprobe -v error -show_entries stream=codec_type,codec_name,start_time,duration,avg_frame_rate,r_frame_rate -show_entries format=duration,start_time,size -of default=noprint_wrappers=1 $L.mkv > probe_$L.txt
             echo "::notice title=probe-$L::$(tr '\n' ';' < probe_$L.txt)"
           done
 
@@ -56,13 +58,14 @@ jobs:
             echo "::notice title=sub-vs-site-$L::$(python3 "$GITHUB_WORKSPACE/scripts/correct_subtitle.py" sub_$L.srt "$REF" /tmp/o_$L.srt 2>&1 | tr '\n' ';')"
           done
 
-      - name: Speech RMS sync fit for v9 and v7
+      - name: Speech RMS sync fit for v9 and v7 (verbose)
         run: |
           cd /tmp/work
           for L in v9 v7; do
             ffmpeg -y -v error -i $L.mkv -map 0:a:0 -ac 1 -ar 16000 -c:a pcm_s16le ${L}_audio.wav || true
-            ffmpeg -y -v info -i ${L}_audio.wav -af asetnsamples=n=1600,astats=metadata=1,ametadata=print:key=lavfi.astats.1.RMS_level:file=rms_$L.txt -f null - 2>rms_$L.log || true
-            ls -lh rms_$L.txt || true
-            head -n 4 rms_$L.txt || true
-            python3 "$GITHUB_WORKSPACE/scripts/measure_rms_sync.py" rms_$L.txt sub_$L.srt $L || true
+            echo "::notice title=wav-$L::size=$(stat -c%s ${L}_audio.wav 2>/dev/null || echo MISSING)"
+            ffmpeg -y -v info -i ${L}_audio.wav -af asetnsamples=n=1600,astats=metadata=1,ametadata=print:file=rms_$L.txt -f null - 2>rms_$L.log || true
+            echo "::notice title=rmsfile-$L::size=$(stat -c%s rms_$L.txt 2>/dev/null || echo MISSING) head=$(head -c 400 rms_$L.txt 2>/dev/null | tr '\n' ';')"
+            OUT=$(python3 "$GITHUB_WORKSPACE/scripts/measure_rms_sync.py" rms_$L.txt sub_$L.srt $L 2>&1 || true)
+            echo "::notice title=rmsrun-$L::$(echo "$OUT" | tr '\n' ';' | cut -c1-1200)"
           done
