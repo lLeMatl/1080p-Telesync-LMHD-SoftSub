@@ -1,0 +1,120 @@
+name: Single GitHub file - compress only easy scenes (audio untouched)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  single:
+    name: Join parts, compress easy scenes only, fit GitHub 2GiB cap
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install ffmpeg
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+          ffmpeg -hide_banner -version | head -n 1
+
+      - name: Download parts and join (complete file)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          mkdir -p /tmp/work && cd /tmp/work
+          gh release download v9-final --repo "$GITHUB_REPOSITORY" --dir .
+          ls -lh
+          cat *.part* > joined.mkv
+          SIZE=$(stat -c%s joined.mkv)
+          DUR=$(ffprobe -v error -show_entries format=duration -of csv=p=0 joined.mkv)
+          PROBE=$(ffprobe -v error -show_entries stream=codec_type,codec_name,width,height,sample_rate,channels -of csv=p=0 joined.mkv | tr '\n' ';')
+          echo "::notice title=joined-probe::size=$SIZE duration=$DUR streams=$PROBE"
+          ls -lh joined.mkv
+
+      - name: Split into chunks, measure motion, select easy chunks
+        run: |
+          set -e
+          cd /tmp/work
+          ffmpeg -y -v error -i joined.mkv -map 0 -c copy -f segment -segment_time 60 -reset_timestamps 1 chunk%03d.mkv
+          : > chunks.tsv
+          for f in $(ls chunk*.mkv | sort); do
+            D=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$f")
+            SZ=$(stat -c%s "$f")
+            echo "$f $D $SZ" >> chunks.tsv
+          done
+          wc -l chunks.tsv
+          ffmpeg -y -v info -i joined.mkv -vf signalstats,metadata=print:key=lavfi.signalstats.YDIF:file=ydif.txt -an -f null - 2>signalstats.log || true
+          ls -lh ydif.txt
+          python3 "$GITHUB_WORKSPACE/scripts/select_easy_chunks.py" ydif.txt chunks.tsv selected.txt | tee select.out
+          echo "::notice title=selection::$(cat select.out)"
+          if [ ! -s selected.txt ]; then echo "No easy chunks selected"; exit 1; fi
+          cat selected.txt
+
+      - name: Re-compress selected chunks only (audio/subtitles copy), concat copy
+        run: |
+          set -e
+          cd /tmp/work
+          CAP=2147483648
+          OUT="Avengers.Doomsday.2026.1080p.AV1.MarvelVerse.Final.mkv"
+          for CRF in 44 48 52; do
+            rm -rf newchunks && mkdir -p newchunks
+            while read idx; do
+              SRC=$(sed -n "$((idx+1))p" chunks.tsv | awk '{print $1}')
+              ffmpeg -y -v error -i "$SRC" -map 0 -c:v libsvtav1 -preset 10 -crf $CRF -c:a copy -c:s copy "newchunks/$SRC"
+            done < selected.txt
+            : > concat.txt
+            i=0
+            while read line; do
+              f=$(echo "$line" | awk '{print $1}')
+              if grep -qx "$i" selected.txt; then
+                echo "file '$PWD/newchunks/$f'" >> concat.txt
+              else
+                echo "file '$PWD/$f'" >> concat.txt
+              fi
+              i=$((i+1))
+            done < chunks.tsv
+            ffmpeg -y -v error -f concat -safe 0 -i concat.txt -c copy "$OUT"
+            SZ=$(stat -c%s "$OUT")
+            echo "::notice title=attempt::crf=$CRF size=$SZ"
+            if [ "$SZ" -lt "$CAP" ]; then echo "FIT crf=$CRF size=$SZ" > fit.txt; break; fi
+          done
+          cat fit.txt
+          ls -lh "$OUT"
+
+      - name: Verify single file (duration, audio/subtitle streamhash, full decode)
+        run: |
+          set -e
+          cd /tmp/work
+          OUT="Avengers.Doomsday.2026.1080p.AV1.MarvelVerse.Final.mkv"
+          D1=$(ffprobe -v error -show_entries format=duration -of csv=p=0 joined.mkv)
+          D2=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$OUT")
+          python3 -c "import sys; d=abs(float('$D1')-float('$D2')); print(f'duration joined=$D1 single=$D2 diff={d:.3f}'); sys.exit(0 if d<3 else 1)"
+          HA=$(ffmpeg -v error -i joined.mkv -map 0:a:0 -f streamhash -hash md5 - 2>/dev/null | grep MD5 | cut -d= -f2)
+          HB=$(ffmpeg -v error -i "$OUT" -map 0:a:0 -f streamhash -hash md5 - 2>/dev/null | grep MD5 | cut -d= -f2)
+          echo "::notice title=audio-streamhash::joined=$HA single=$HB identical=$([ "$HA" = "$HB" ] && echo yes || echo NO)"
+          [ "$HA" = "$HB" ]
+          NSUB=$(ffprobe -v error -select_streams s -show_entries stream=index -of csv=p=0 joined.mkv | grep -c . || true)
+          if [ "$NSUB" -gt 0 ]; then
+            SA=$(ffmpeg -v error -i joined.mkv -map 0:s:0 -f streamhash -hash md5 - 2>/dev/null | grep MD5 | cut -d= -f2)
+            SB=$(ffmpeg -v error -i "$OUT" -map 0:s:0 -f streamhash -hash md5 - 2>/dev/null | grep MD5 | cut -d= -f2)
+            echo "::notice title=subtitle-streamhash::joined=$SA single=$SB identical=$([ "$SA" = "$SB" ] && echo yes || echo NO)"
+            [ "$SA" = "$SB" ]
+          fi
+          ffmpeg -xerror -v error -i "$OUT" -f null -
+          SZ=$(stat -c%s "$OUT")
+          echo "::notice title=verify-size::size=$SZ cap=2147483648 fits=$([ "$SZ" -lt 2147483648 ] && echo yes || echo NO)"
+          [ "$SZ" -lt 2147483648 ]
+          ffprobe -v error -show_entries stream=codec_type,codec_name,width,height,sample_rate,channels -show_entries format=duration,size -of default=noprint_wrappers=1 "$OUT"
+
+      - name: Upload single asset to release v9-final
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          cd /tmp/work
+          gh release upload v9-final Avengers.Doomsday.2026.1080p.AV1.MarvelVerse.Final.mkv --repo "$GITHUB_REPOSITORY" --clobber
+          echo "::notice title=uploaded::single safe mkv uploaded to release v9-final"
