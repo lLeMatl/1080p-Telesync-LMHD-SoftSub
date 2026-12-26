@@ -1,0 +1,24 @@
+name: Provide current subtitle under the V7 filename
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  provide:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Copy current synced subtitle to V7 filename and upload to v11-final
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          mkdir -p /tmp/work && cd /tmp/work
+          SRC="Avengers.Doomsday.2026.1080p.Telesync.MarvelVerse.synced.srt"
+          gh release download v11-final --pattern "$SRC" --dir .
+          ls -lh "$SRC"
+          CUES=$(grep -c -- '-->' "$SRC")
+          CR=$(grep -ci 'marvelverse' "$SRC" || true)
+          echo "::notice title=source-check::cues=$CUES credit_matches=$CR"
+          cp "$SRC" "Avengers.Doomsday.2026.V7.1080p.srt"
+          gh release upload v11-final "Avengers.Doomsday.2026.V7.1080p.srt" --clobber
+          echo "::notice title=published::Avengers.Doomsday.2026.V7.1080p.srt uploaded to v11-final"
