@@ -24,14 +24,19 @@ jobs:
           ffmpeg -hide_banner -version | head -n 1
           python3 -c "import torch; print('torch', torch.__version__)"
           "$HOME/.local/bin/ffsubsync" -v || true
-          python3 - <<'PY' 2>&1 | sed 's/\x1b\[[0-9;]*m//g' | tr '\n' ';' | cut -c1-900
+          python3 - <<'PY' > /tmp/preflight.txt 2>&1 || true
           import torch
           try:
               m = torch.hub.load("snakers4/silero-vad", "silero_vad")
-              print("::notice title=silero-preflight::model loaded ok")
+              print("RESULT: silero model loaded ok")
           except Exception as e:
-              print(f"::notice title=silero-preflight::FAILED {type(e).__name__}: {e}")
+              print(f"RESULT: FAILED {type(e).__name__}: {e}")
           PY
+          echo "::notice title=silero-preflight::$(sed 's/\x1b\[[0-9;]*m//g' /tmp/preflight.txt | tr '\n' ';' | cut -c1-900)"
+          ffmpeg -y -v error -f lavfi -i "sine=frequency=220:duration=20" -ac 1 -ar 16000 /tmp/smoke.wav
+          printf '1\n00:00:02,000 --> 00:00:05,000\ntest\n\n' > /tmp/smoke.srt
+          SEC=0; "$HOME/.local/bin/ffsubsync" /tmp/smoke.wav -i /tmp/smoke.srt -o /tmp/smoke_out.srt --vad silero 2>/tmp/smoke.log || SEC=$?
+          echo "::notice title=silero-smoke::exit=$SEC $(sed 's/\x1b\[[0-9;]*m//g' /tmp/smoke.log | tail -n 12 | tr '\n' ';' | cut -c1-1200)"
 
       - name: Download raw (Dasan) and v11-final; join v11; extract raw wav + v11 subtitle
         env:
@@ -53,15 +58,19 @@ jobs:
 
       - name: Silero residual offsets for v11 subtitle (and original baseline)
         run: |
+          set +e
           cd /tmp/work
           export PATH="$HOME/.local/bin:$PATH"
-          tail_notes() { sed 's/\x1b\[[0-9;]*m//g' "$2" | grep -E 'score:|offset seconds:|split alignment|cue\(s\) offset|total of speech' | tr '\n' ';' | cut -c1-900; [ -s "$2" ] || echo "(empty log)"; }
           run_case() {
             TITLE="$1"; shift
             OUTLOG="$1"; shift
-            ffsubsync "$@" 2>"$OUTLOG"; EC=$?
-            CORE=$(tail_notes x "$OUTLOG")
-            [ -n "$CORE" ] || CORE=$(sed 's/\x1b\[[0-9;]*m//g' "$OUTLOG" | tail -n 8 | tr '\n' ';' | cut -c1-900)
+            EC=0
+            ffsubsync "$@" 2>"$OUTLOG" || EC=$?
+            CORE=$(sed 's/\x1b\[[0-9;]*m//g' "$OUTLOG" | grep -E 'score:|offset seconds:|split alignment|cue\(s\) offset|total of speech' | tr '\n' ';' | cut -c1-900)
+            if [ -z "$CORE" ]; then
+              CORE=$(sed 's/\x1b\[[0-9;]*m//g' "$OUTLOG" | tail -n 15 | tr '\n' ';' | cut -c1-1200)
+            fi
+            [ -n "$CORE" ] || CORE="(empty log)"
             echo "::notice title=$TITLE::exit=$EC $CORE"
           }
           echo "--- residual check: v11 subtitle (should be ~0 if sync is correct) ---"
