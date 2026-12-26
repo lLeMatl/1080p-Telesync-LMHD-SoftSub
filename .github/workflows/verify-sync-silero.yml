@@ -14,29 +14,54 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install ffmpeg, ffsubsync and CPU PyTorch (for Silero VAD)
+      - name: Install ffmpeg, ffsubsync, CPU PyTorch; clone silero-vad; patched wrapper
         run: |
+          set +e
           sudo apt-get update -qq
           sudo apt-get install -y -qq ffmpeg
           python3 -m pip install --user ffsubsync==0.5.1
           python3 -m pip install --user torch --index-url https://download.pytorch.org/whl/cpu
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          ffmpeg -hide_banner -version | head -n 1
-          python3 -c "import torch; print('torch', torch.__version__)"
-          "$HOME/.local/bin/ffsubsync" -v || true
-          python3 - <<'PY' > /tmp/preflight.txt 2>&1 || true
-          import torch
+          git clone --depth 1 https://github.com/snakers4/silero-vad /tmp/silero-vad
+          cat > /tmp/ffs.py <<'PY'
+          import sys
           try:
-              m = torch.hub.load("snakers4/silero-vad", "silero_vad")
-              print("RESULT: silero model loaded ok")
-          except Exception as e:
-              print(f"RESULT: FAILED {type(e).__name__}: {e}")
+              import torch
+              _orig = torch.hub.load
+              def _patched(*args, **kwargs):
+                  repo = kwargs.get("repo_or_dir", args[0] if args else None)
+                  if repo and "silero-vad" in str(repo):
+                      kwargs["repo_or_dir"] = "/tmp/silero-vad"
+                      kwargs["source"] = "local"
+                      kwargs.pop("trust_repo", None)
+                      if args:
+                          args = ("/tmp/silero-vad",) + args[1:]
+                      try:
+                          return _orig(*args, **kwargs)
+                      except TypeError:
+                          kwargs.pop("source", None)
+                          return _orig(*args, **kwargs)
+                  kwargs.setdefault("trust_repo", True)
+                  try:
+                      return _orig(*args, **kwargs)
+                  except TypeError:
+                      kwargs.pop("trust_repo", None)
+                      return _orig(*args, **kwargs)
+              torch.hub.load = _patched
+          except Exception:
+              pass
+          from ffsubsync import main
+          main()
           PY
-          echo "::notice title=silero-preflight::$(sed 's/\x1b\[[0-9;]*m//g' /tmp/preflight.txt | tr '\n' ';' | cut -c1-900)"
+          ffmpeg -hide_banner -version | head -n 1 >> "$GITHUB_STEP_SUMMARY"
+          python3 -c "import torch; print('torch', torch.__version__)" >> "$GITHUB_STEP_SUMMARY"
+          python3 -c "import torch; m=torch.hub.load('/tmp/silero-vad','silero_vad',source='local'); print('silero local load: OK')" >> "$GITHUB_STEP_SUMMARY" 2>&1
           ffmpeg -y -v error -f lavfi -i "sine=frequency=220:duration=20" -ac 1 -ar 16000 /tmp/smoke.wav
           printf '1\n00:00:02,000 --> 00:00:05,000\ntest\n\n' > /tmp/smoke.srt
-          SEC=0; "$HOME/.local/bin/ffsubsync" /tmp/smoke.wav -i /tmp/smoke.srt -o /tmp/smoke_out.srt --vad silero 2>/tmp/smoke.log || SEC=$?
-          echo "::notice title=silero-smoke::exit=$SEC $(sed 's/\x1b\[[0-9;]*m//g' /tmp/smoke.log | tail -n 12 | tr '\n' ';' | cut -c1-1200)"
+          SEC=0; python3 /tmp/ffs.py /tmp/smoke.wav -i /tmp/smoke.srt -o /tmp/smoke_out.srt --vad silero 2>/tmp/smoke.log || SEC=$?
+          echo "silero smoke exit=$SEC" >> "$GITHUB_STEP_SUMMARY"
+          sed 's/\x1b\[[0-9;]*m//g' /tmp/smoke.log | tail -n 12 >> "$GITHUB_STEP_SUMMARY"
+          echo "::notice title=silero-ready::preflight done, see step summary"
 
       - name: Download raw (Dasan) and v11-final; join v11; extract raw wav + v11 subtitle
         env:
@@ -50,34 +75,38 @@ jobs:
           cat dl_v11/*.part* > v11.mkv
           cp dl_v11/*.synced.srt final_v11.srt
           ffmpeg -y -v error -i raw.mkv -map 0:a:0 -ac 1 -ar 16000 -c:a pcm_s16le raw_audio.wav
-          TELE="$GITHUB_WORKSPACE/assets/subtitles/Avengers.Doomsday.2026.1080p.Telesync.Marvelverse.srt"
-          [ -f "$TELE" ] || TELE="$GITHUB_WORKSPACE/assets/subtitles/Avengers.Doomsday.2026.1080p.Telesync.MarvelVerse.srt"
+          TELE="$GITHUB_WORKSPACE/assets/subtitles/Avengers.Doomsday.2026.1080p.Telesync.MarvelVerse.srt"
           python3 "$GITHUB_WORKSPACE/scripts/filter_credits.py" "$TELE" clean.srt
           ls -lh raw.mkv v11.mkv raw_audio.wav final_v11.srt clean.srt
           echo "::notice title=inputs::v11_cues=$(grep -c '\-\->' final_v11.srt) clean_cues=$(grep -c '\-\->' clean.srt)"
+          echo "inputs: v11_cues=$(grep -c '\-\->' final_v11.srt)" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Silero residual offsets for v11 subtitle (and original baseline)
         run: |
           set +e
           cd /tmp/work
-          export PATH="$HOME/.local/bin:$PATH"
           run_case() {
             TITLE="$1"; shift
             OUTLOG="$1"; shift
             EC=0
-            ffsubsync "$@" 2>"$OUTLOG" || EC=$?
-            CORE=$(sed 's/\x1b\[[0-9;]*m//g' "$OUTLOG" | grep -E 'score:|offset seconds:|split alignment|cue\(s\) offset|total of speech' | tr '\n' ';' | cut -c1-900)
-            if [ -z "$CORE" ]; then
-              CORE=$(sed 's/\x1b\[[0-9;]*m//g' "$OUTLOG" | tail -n 15 | tr '\n' ';' | cut -c1-1200)
-            fi
-            [ -n "$CORE" ] || CORE="(empty log)"
-            echo "::notice title=$TITLE::exit=$EC $CORE"
+            python3 /tmp/ffs.py "$@" 2>"$OUTLOG" || EC=$?
+            {
+              echo ""
+              echo "## $TITLE exit=$EC"
+              sed 's/\x1b\[[0-9;]*m//g' "$OUTLOG" | grep -E 'score:|offset seconds:|split alignment|cue\(s\) offset|total of speech'
+              if ! grep -q 'score:' "$OUTLOG"; then
+                echo '--- log tail ---'
+                sed 's/\x1b\[[0-9;]*m//g' "$OUTLOG" | tail -n 20
+              fi
+            } >> "$GITHUB_STEP_SUMMARY"
+            OFF=$(sed 's/\x1b\[[0-9;]*m//g' "$OUTLOG" | grep -E 'offset seconds:|cue\(s\) offset' | tr '\n' ';' | cut -c1-300)
+            echo "::notice title=$TITLE::exit=$EC $OFF"
           }
-          echo "--- residual check: v11 subtitle (should be ~0 if sync is correct) ---"
+          echo "## Residual check: v11 subtitle (should be ~0 if sync is correct)" >> "$GITHUB_STEP_SUMMARY"
           run_case resid-raw-global-silero res1.log raw_audio.wav -i final_v11.srt -o res_raw_global.srt --max-offset-seconds 60 --vad silero
           run_case resid-raw-piecewise-silero res2.log raw_audio.wav -i final_v11.srt -o res_raw_piece.srt --max-offset-seconds 60 --split-penalty=7 --vad silero
           run_case resid-v11-piecewise-silero res3.log v11.mkv -i final_v11.srt -o res_v11_piece.srt --max-offset-seconds 60 --split-penalty=7 --vad silero
-          echo "--- baseline: original Telesync subtitle through Silero ---"
+          echo "## Baseline: original Telesync subtitle through Silero" >> "$GITHUB_STEP_SUMMARY"
           run_case baseline-raw-global-silero base1.log raw_audio.wav -i clean.srt -o base_raw_global.srt --max-offset-seconds 60 --vad silero
           run_case baseline-raw-piecewise-silero base2.log raw_audio.wav -i clean.srt -o base_raw_piece.srt --max-offset-seconds 60 --split-penalty=7 --vad silero
           ls -lh res_*.srt base_*.srt 2>/dev/null || true
