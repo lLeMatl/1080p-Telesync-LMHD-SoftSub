@@ -1,0 +1,67 @@
+name: HEVC calibration sample encodes with SSIM
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  calib:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Install ffmpeg and check libx265
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+          ffmpeg -hide_banner -encoders 2>/dev/null | grep -i '265' | head -n 3
+      - name: Download v11 and run calibration encodes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set +e
+          mkdir -p /tmp/work && cd /tmp/work
+          gh release download v11-final --pattern 'Avengers.Doomsday.2026.1080p.AV1.MarvelVerse.Final.part*' --dir . >dl.out 2>dl.err; EC=$?
+          echo "::notice title=download::exit=$EC err=$(cat dl.err | tr '\n' ';' | cut -c1-700)"
+          if [ "$EC" != "0" ]; then exit 1; fi
+          cat Avengers.Doomsday.2026.1080p.AV1.MarvelVerse.Final.part00 Avengers.Doomsday.2026.1080p.AV1.MarvelVerse.Final.part01 > v11.mkv
+          : > results.txt
+          for CFG in "superfast 21" "superfast 24" "fast 22"; do
+            set -- $CFG; P=$1; C=$2
+            for T in 300 3600 7800; do
+              OUT="enc_${P}_${C}_${T}.mkv"
+              S=$(date +%s.%N)
+              ffmpeg -y -v error -ss $T -i v11.mkv -t 20 -map 0:v:0 -c:v libx265 -preset $P -crf $C -pix_fmt yuv420p10le -tag:v hvc1 "$OUT" 2>enc.err; EC=$?
+              E=$(date +%s.%N)
+              EL=$(awk -v s="$S" -v e="$E" 'BEGIN{printf "%.2f", e-s}')
+              FPS=$(awk -v el="$EL" 'BEGIN{if(el>0) printf "%.1f", 1200/el; else print "0"}')
+              SZ=$(stat -c %s "$OUT" 2>/dev/null || echo 0)
+              KBPS=$(awk -v sz="$SZ" 'BEGIN{printf "%.0f", sz*8/20/1000}')
+              SSIMV=$(ffmpeg -v info -ss $T -i v11.mkv -t 20 -i "$OUT" -lavfi "[0:v][1:v]ssim" -f null - 2>&1 | grep -oE 'All:[0-9.]+' | tail -n 1 | cut -d: -f2)
+              [ -z "$SSIMV" ] && SSIMV=NA
+              echo "$P $C $T enc_exit=$EC fps=$FPS ssim=$SSIMV kbps=$KBPS elapsed=${EL}s" >> results.txt
+              echo "::notice title=calib::$P crf$C seg${T}s fps=$FPS ssim=$SSIMV kbps=$KBPS enc_exit=$EC"
+            done
+          done
+          python3 - <<'PY'
+          import collections
+          rows = [l.split() for l in open("results.txt") if l.strip()]
+          by = collections.defaultdict(list)
+          for r in rows:
+              d = dict(kv.split("=", 1) for kv in r[2:] if "=" in kv)
+              by[(r[0], r[1])].append(d)
+          total_frames = 508983
+          secs = 8483.14
+          for (p, c), ds in sorted(by.items()):
+              try:
+                  fps = [float(d["fps"]) for d in ds]
+                  kbps = [float(d["kbps"]) for d in ds]
+                  ssims = [float(d["ssim"]) for d in ds if d["ssim"] != "NA"]
+                  msg = (f"preset={p} crf={c} fps_min={min(fps):.0f} fps_avg={sum(fps)/len(fps):.0f} "
+                         f"ssim_min={min(ssims):.5f} kbps_avg={sum(kbps)/len(kbps):.0f} "
+                         f"enc_hours_minfps={total_frames/min(fps)/3600:.2f} enc_hours_avgfps={total_frames/(sum(fps)/len(fps))/3600:.2f} "
+                         f"file_gb_video={sum(kbps)/len(kbps)*1000*secs/8/1e9:.2f}")
+              except Exception as ex:
+                  msg = f"preset={p} crf={c} parse_error={ex} raw={ds}"
+              print(f"::notice title=hevc-extrapolation::{msg}")
+          PY
+          echo "calibration done"
