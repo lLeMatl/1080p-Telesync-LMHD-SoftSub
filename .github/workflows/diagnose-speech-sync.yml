@@ -8,7 +8,7 @@ permissions:
 
 jobs:
   diagnose:
-    name: Speech onset alignment
+    name: Speech onset alignment (RMS envelope)
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
@@ -33,12 +33,10 @@ jobs:
           ffmpeg -y -v error -i joined.mkv -map 0:a:0 -ac 1 -ar 16000 -c:a pcm_s16le audio.wav
           ls -lh audio.wav
 
-      - name: Silence detection at multiple thresholds + fit per threshold
+      - name: RMS envelope (100ms windows) and sync fit
         run: |
           cd /tmp/work
-          for TH in -45dB -55dB -65dB; do
-            ffmpeg -y -v info -i audio.wav -af silencedetect=noise=$TH:d=0.30 -f null - 2>silence_$TH.log || true
-            CNT=$(grep -c silence_start silence_$TH.log || true)
-            echo "::notice title=silence-count-$TH::log_segments=$CNT"
-            python3 "$GITHUB_WORKSPACE/scripts/measure_speech_sync.py" silence_$TH.log "$GITHUB_WORKSPACE/assets/subtitles/Avengers.Doomsday.2026.Farsi.srt" "$TH"
-          done
+          ffmpeg -y -v info -i audio.wav -af asetnsamples=n=1600,astats=metadata=1:measure_perchannel=0,ametadata=print:key=lavfi.astats.RMS_level:file=rms.txt -f null - 2>rms.log || true
+          ls -lh rms.txt || true
+          head -n 6 rms.txt || true
+          python3 "$GITHUB_WORKSPACE/scripts/measure_rms_sync.py" rms.txt "$GITHUB_WORKSPACE/assets/subtitles/Avengers.Doomsday.2026.Farsi.srt" rms
