@@ -1,0 +1,57 @@
+name: Verify subtitle sync vs real speech (Silero VAD direct)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Silero speech-activity correlation for baseline and v11 subtitles
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install ffmpeg, torch CPU, torchaudio; clone silero-vad; preflight
+        run: |
+          set +e
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+          python3 -m pip install --user torch==2.7.1 torchaudio==2.7.1 --index-url https://download.pytorch.org/whl/cpu
+          python3 -m pip install --user packaging numpy
+          git clone --depth 1 https://github.com/snakers4/silero-vad /tmp/silero-vad
+          PF=0; python3 -c "import torch; m=torch.hub.load('/tmp/silero-vad','silero_vad',source='local'); print('silero local load: OK')" > /tmp/pf.txt 2>&1 || PF=$?
+          echo "::notice title=silero-preflight::exit=$PF $(sed 's/\x1b\[[0-9;]*m//g' /tmp/pf.txt | tail -n 6 | tr '\n' ';' | cut -c1-800)"
+          python3 --version; python3 -c "import torch, torchaudio; print('torch', torch.__version__, 'torchaudio', torchaudio.__version__)"
+
+      - name: Download raw (Dasan) and v11-final; extract wavs and subtitles
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          mkdir -p /tmp/work && cd /tmp/work
+          curl -L --fail --retry 3 -o raw.mkv "https://dasan.ir/account/direct_download/15861913/7ccda97c70a0fd7b85b37b061a702c6105a84387720699546256df682fe18582/Avengers.Doomsday.2026.1080p.WEB-DL.LMHD.SoftSub.MarvelVerse.mkv"
+          mkdir -p dl_v11
+          gh release download v11-final --repo "$GITHUB_REPOSITORY" --dir dl_v11
+          cat dl_v11/*.part* > v11.mkv
+          cp dl_v11/*.synced.srt final_v11.srt
+          ffmpeg -y -v error -i raw.mkv -map 0:a:0 -ac 1 -ar 16000 -c:a pcm_s16le raw_audio.wav
+          ffmpeg -y -v error -i v11.mkv -map 0:a:0 -ac 1 -ar 16000 -c:a pcm_s16le v11_audio.wav
+          TELE="$GITHUB_WORKSPACE/assets/subtitles/Avengers.Doomsday.2026.1080p.Telesync.MarvelVerse.srt"
+          python3 "$GITHUB_WORKSPACE/scripts/filter_credits.py" "$TELE" clean.srt
+          ls -lh raw_audio.wav v11_audio.wav final_v11.srt clean.srt
+          echo "::notice title=inputs::v11_cues=$(grep -c '\-\->' final_v11.srt) clean_cues=$(grep -c '\-\->' clean.srt)"
+
+      - name: Silero speech-sync measurement (raw wav: baseline + v11; v11 wav: v11)
+        run: |
+          cd /tmp/work
+          echo "--- raw audio: original Telesync (BASE) vs v11 synced (FINAL) ---"
+          python3 "$GITHUB_WORKSPACE/scripts/measure_silero_sync.py" raw_audio.wav BASE:clean.srt FINAL:final_v11.srt
+          echo "--- v11 (loudnorm) audio: v11 synced subtitle (FINALV11) ---"
+          python3 "$GITHUB_WORKSPACE/scripts/measure_silero_sync.py" v11_audio.wav FINALV11:final_v11.srt
