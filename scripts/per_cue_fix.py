@@ -103,7 +103,9 @@ def main():
         else:
             cats[i] = "BLIND"
 
-    # Intro regional shift for cues before the first intro_idx = []
+    # Intro regional shift for cues before the first detected segment.
+    intro_shift = 0.0
+    intro_idx = []
     if len(starts) and early_deltas_180:
         intro_shift = float(np.clip(np.median(early_deltas_180), 0.5, 2.0))
         first_seg = float(starts[0])
@@ -165,7 +167,7 @@ def main():
             print(f"::notice title=percue-phrase::#{i+1} {fmt_t(cues[i][0])} -> {fmt_t(new_s[i])} "
                   f"cat={cats[i]} delta={deltas[i]:+.2f}")
             break
-    fixed = sum(1 for c in cats if c.endswith("FIX"))
+    fixed = sum(1 for c in cats if c.endswith("FIX") or c == "BLINDREG")
     print(f"PERCUE total={n} fixed={fixed} cats={counts} intro_shift={intro_shift:.2f}")
 
 
