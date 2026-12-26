@@ -1,0 +1,57 @@
+name: Diagnose per-cue speech onsets for delivered subtitle (report only)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  diagnose:
+    name: Per-cue Silero onset deltas for baseline and delivered subtitles
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install ffmpeg, torch CPU, torchaudio; clone silero-vad; preflight
+        run: |
+          set +e
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+          python3 -m pip install --user torch==2.7.1 torchaudio==2.7.1 --index-url https://download.pytorch.org/whl/cpu
+          python3 -m pip install --user packaging numpy
+          git clone --depth 1 https://github.com/snakers4/silero-vad /tmp/silero-vad
+          PF=0; python3 -c "import torch; m=torch.hub.load('/tmp/silero-vad','silero_vad',source='local'); print('silero local load: OK')" > /tmp/pf.txt 2>&1 || PF=$?
+          echo "::notice title=silero-preflight::exit=$PF $(sed 's/\x1b\[[0-9;]*m//g' /tmp/pf.txt | tail -n 6 | tr '\n' ';' | cut -c1-800)"
+
+      - name: Download raw audio and delivered subtitle asset; build baseline subtitle
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          mkdir -p /tmp/work && cd /tmp/work
+          curl -L --fail --retry 3 -o raw.mkv "https://dasan.ir/account/direct_download/15861913/7ccda97c70a0fd7b85b37b061a702c6105a84387720699546256df682fe18582/Avengers.Doomsday.2026.1080p.WEB-DL.LMHD.SoftSub.MarvelVerse.mkv"
+          ffmpeg -y -v error -i raw.mkv -map 0:a:0 -ac 1 -ar 16000 -c:a pcm_s16le raw_audio.wav
+          mkdir -p dl_v11
+          gh release download v11-final --repo "$GITHUB_REPOSITORY" --dir dl_v11 --pattern '*.synced.srt'
+          cp dl_v11/*.synced.srt final_v11.srt
+          TELE="$GITHUB_WORKSPACE/assets/subtitles/Avengers.Doomsday.2026.1080p.Telesync.MarvelVerse.srt"
+          python3 "$GITHUB_WORKSPACE/scripts/filter_credits.py" "$TELE" clean.srt
+          ls -lh raw_audio.wav final_v11.srt clean.srt
+          echo "::notice title=inputs::v11_cues=$(grep -c '\-\->' final_v11.srt) clean_cues=$(grep -c '\-\->' clean.srt)"
+
+      - name: Per-cue onset diagnosis on raw audio (report only, no changes)
+        run: |
+          set +e
+          cd /tmp/work
+          python3 "$GITHUB_WORKSPACE/scripts/diagnose_cue_onsets.py" raw_audio.wav BASE:clean.srt FINAL:final_v11.srt 2>diag.err | tee diag.out
+          EC=${PIPESTATUS[0]}
+          echo "::notice title=diag-exit::exit=$EC"
+          if [ "$EC" != "0" ]; then
+            echo "::notice title=diag-error::$(sed 's/\x1b\[[0-9;]*m//g' diag.err | tail -n 15 | tr '\n' ';' | cut -c1-1400)"
+          fi
