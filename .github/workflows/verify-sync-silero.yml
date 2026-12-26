@@ -63,7 +63,7 @@ jobs:
           echo "::notice title=silero-preflight::exit=$PF $(sed 's/\x1b\[[0-9;]*m//g' /tmp/pf.txt | tail -n 6 | tr '\n' ';' | cut -c1-800)"
           ffmpeg -y -v error -f lavfi -i "sine=frequency=220:duration=20" -ac 1 -ar 16000 /tmp/smoke.wav
           printf '1\n00:00:02,000 --> 00:00:05,000\ntest\n\n' > /tmp/smoke.srt
-          SEC=0; python3 /tmp/ffs.py /tmp/smoke.wav -i /tmp/smoke.srt -o /tmp/smoke_out.srt --vad silero 2>/tmp/smoke.log || SEC=$?
+          SEC=0; python3 /tmp/ffs.py /tmp/smoke.wav -i /tmp/smoke.srt -o /tmp/smoke_out.srt --vad silero --frame-rate 16000 2>/tmp/smoke.log || SEC=$?
           echo "silero smoke exit=$SEC" >> "$GITHUB_STEP_SUMMARY"
           sed 's/\x1b\[[0-9;]*m//g' /tmp/smoke.log | tail -n 12 >> "$GITHUB_STEP_SUMMARY"
           echo "::notice title=silero-ready::preflight done, see step summary"
@@ -112,10 +112,10 @@ jobs:
             echo "::notice title=$TITLE::exit=$EC $OFF"
           }
           echo "## Residual check: v11 subtitle (should be ~0 if sync is correct)" >> "$GITHUB_STEP_SUMMARY"
-          run_case resid-raw-global-silero res1.log raw_audio.wav -i final_v11.srt -o res_raw_global.srt --max-offset-seconds 60 --vad silero
-          run_case resid-raw-piecewise-silero res2.log raw_audio.wav -i final_v11.srt -o res_raw_piece.srt --max-offset-seconds 60 --split-penalty=7 --vad silero
-          run_case resid-v11-piecewise-silero res3.log v11.mkv -i final_v11.srt -o res_v11_piece.srt --max-offset-seconds 60 --split-penalty=7 --vad silero
+          run_case resid-raw-global-silero res1.log raw_audio.wav -i final_v11.srt -o res_raw_global.srt --max-offset-seconds 60 --vad silero --frame-rate 16000
+          run_case resid-raw-piecewise-silero res2.log raw_audio.wav -i final_v11.srt -o res_raw_piece.srt --max-offset-seconds 60 --split-penalty=7 --vad silero --frame-rate 16000
+          run_case resid-v11-piecewise-silero res3.log v11.mkv -i final_v11.srt -o res_v11_piece.srt --max-offset-seconds 60 --split-penalty=7 --vad silero --frame-rate 16000
           echo "## Baseline: original Telesync subtitle through Silero" >> "$GITHUB_STEP_SUMMARY"
-          run_case baseline-raw-global-silero base1.log raw_audio.wav -i clean.srt -o base_raw_global.srt --max-offset-seconds 60 --vad silero
-          run_case baseline-raw-piecewise-silero base2.log raw_audio.wav -i clean.srt -o base_raw_piece.srt --max-offset-seconds 60 --split-penalty=7 --vad silero
+          run_case baseline-raw-global-silero base1.log raw_audio.wav -i clean.srt -o base_raw_global.srt --max-offset-seconds 60 --vad silero --frame-rate 16000
+          run_case baseline-raw-piecewise-silero base2.log raw_audio.wav -i clean.srt -o base_raw_piece.srt --max-offset-seconds 60 --split-penalty=7 --vad silero --frame-rate 16000
           ls -lh res_*.srt base_*.srt 2>/dev/null || true
