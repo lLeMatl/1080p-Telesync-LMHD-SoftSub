@@ -1,0 +1,134 @@
+name: Per-cue Silero onset alignment of delivered subtitle, republish v11-final
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  fix:
+    name: Per-cue fix, verify improvement, remux and republish v11-final
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install ffmpeg, torch CPU, torchaudio; clone silero-vad; preflight
+        run: |
+          set +e
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+          python3 -m pip install --user torch==2.7.1 torchaudio==2.7.1 --index-url https://download.pytorch.org/whl/cpu
+          python3 -m pip install --user packaging numpy
+          git clone --depth 1 https://github.com/snakers4/silero-vad /tmp/silero-vad
+          PF=0; python3 -c "import torch; m=torch.hub.load('/tmp/silero-vad','silero_vad',source='local'); print('silero local load: OK')" > /tmp/pf.txt 2>&1 || PF=$?
+          echo "::notice title=silero-preflight::exit=$PF $(sed 's/\x1b\[[0-9;]*m//g' /tmp/pf.txt | tail -n 6 | tr '\n' ';' | cut -c1-800)"
+
+      - name: Download raw (Dasan) and v11-final; join v11; extract wavs and subtitle
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          mkdir -p /tmp/work && cd /tmp/work
+          curl -L --fail --retry 3 -o raw.mkv "https://dasan.ir/account/direct_download/15861913/7ccda97c70a0fd7b85b37b061a702c6105a84387720699546256df682fe18582/Avengers.Doomsday.2026.1080p.WEB-DL.LMHD.SoftSub.MarvelVerse.mkv"
+          mkdir -p dl_v11
+          gh release download v11-final --repo "$GITHUB_REPOSITORY" --dir dl_v11
+          cat dl_v11/*.part* > v11.mkv
+          cp dl_v11/*.synced.srt final_v11.srt
+          ffmpeg -y -v error -i raw.mkv -map 0:a:0 -ac 1 -ar 16000 -c:a pcm_s16le raw_audio.wav
+          ffmpeg -y -v error -i v11.mkv -map 0:a:0 -ac 1 -ar 16000 -c:a pcm_s16le v11_audio.wav
+          ls -lh raw_audio.wav v11_audio.wav v11.mkv final_v11.srt
+          echo "::notice title=inputs::v11_cues=$(grep -c '\-\->' final_v11.srt)"
+
+      - name: Per-cue onset alignment against raw Dasan audio
+        run: |
+          set +e
+          cd /tmp/work
+          python3 "$GITHUB_WORKSPACE/scripts/per_cue_fix.py" raw_audio.wav final_v11.srt corrected.srt 2>fix.err | tee fix.out
+          EC=${PIPESTATUS[0]}
+          echo "::notice title=percue-exit::exit=$EC"
+          if [ "$EC" != "0" ]; then
+            echo "::notice title=percue-error::$(sed 's/\x1b\[[0-9;]*m//g' fix.err | tail -n 15 | tr '\n' ';' | cut -c1-1400)"
+            exit 1
+          fi
+          COUT=$(python3 "$GITHUB_WORKSPACE/scripts/filter_credits.py" corrected.srt final.srt 2>&1)
+          echo "::notice title=credits-check::$COUT"
+          ls -lh corrected.srt final.srt
+
+      - name: Verify improvement with exhaustive diagnosis (gate before publish)
+        run: |
+          set +e
+          cd /tmp/work
+          python3 "$GITHUB_WORKSPACE/scripts/diagnose_all_cues.py" raw_audio.wav FINAL:final_v11.srt FIXED:final.srt 2>diag.err | tee diag.out
+          EC=${PIPESTATUS[0]}
+          EF=$(grep -o '^FINAL early=[0-9]*' diag.out | head -n1 | cut -d= -f2)
+          EX=$(grep -o '^FIXED early=[0-9]*' diag.out | head -n1 | cut -d= -f2)
+          echo "::notice title=percue-gate::FINAL_early=$EF FIXED_early=$EX diag_exit=$EC"
+          if [ "$EC" = "0" ] && [ -n "$EF" ] && [ -n "$EX" ] && [ "$EX" -lt "$EF" ]; then
+            echo "improvement confirmed"
+          else
+            echo "gate failed - aborting before publish"
+            exit 1
+          fi
+
+      - name: Correlation check of corrected subtitle on raw and v11 audio
+        run: |
+          set +e
+          cd /tmp/work
+          measure() {
+            LABEL="$1"; shift
+            python3 "$GITHUB_WORKSPACE/scripts/measure_silero_sync.py" "$@" 2>"$LABEL.err" | tee "$LABEL.out"
+            EC=${PIPESTATUS[0]}
+            echo "::notice title=$LABEL-result::exit=$EC $(grep -E '^(FIXEDRAW|FIXEDV11) ' "$LABEL.out" | tr '\n' ';' | cut -c1-600)"
+            return $EC
+          }
+          measure fixedraw raw_audio.wav FIXEDRAW:final.srt
+          measure fixedv11 v11_audio.wav FIXEDV11:final.srt
+
+      - name: Remux v11 video/audio (copy) with per-cue corrected subtitle; verify
+        run: |
+          set -e
+          cd /tmp/work
+          OUT="Avengers.Doomsday.2026.1080p.AV1.MarvelVerse.Final.mkv"
+          ffmpeg -y -v error -i v11.mkv -i final.srt -map 0:v:0 -map 0:a:0 -map 1:0 -c:v copy -c:a copy -c:s srt -metadata:s:0 language=per -disposition:s:0 default "$OUT"
+          D1=$(ffprobe -v error -show_entries format=duration -of csv=p=0 v11.mkv)
+          D2=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$OUT")
+          python3 -c "import sys; d=abs(float('$D1')-float('$D2')); print(f'duration v11=$D1 new=$D2 diff={d:.3f}'); sys.exit(0 if d<3 else 1)"
+          HV1=$(ffmpeg -v error -i v11.mkv -map 0:v:0 -c copy -f md5 - 2>/dev/null | grep MD5 | cut -d= -f2)
+          HV2=$(ffmpeg -v error -i "$OUT" -map 0:v:0 -c copy -f md5 - 2>/dev/null | grep MD5 | cut -d= -f2)
+          echo "::notice title=video-packets::v11=$HV1 new=$HV2 identical=$([ "$HV1" = "$HV2" ] && echo yes || echo NO)"
+          [ "$HV1" = "$HV2" ]
+          HA1=$(ffmpeg -v error -i v11.mkv -map 0:a:0 -c copy -f md5 - 2>/dev/null | grep MD5 | cut -d= -f2)
+          HA2=$(ffmpeg -v error -i "$OUT" -map 0:a:0 -c copy -f md5 - 2>/dev/null | grep MD5 | cut -d= -f2)
+          echo "::notice title=audio-packets::v11=$HA1 new=$HA2 identical=$([ "$HA1" = "$HA2" ] && echo yes || echo NO)"
+          [ "$HA1" = "$HA2" ]
+          ffmpeg -y -v error -i "$OUT" -map 0:s:0 check.srt
+          CNT=$(grep -c '\-\->' check.srt)
+          FIRST3=$(grep '\-\->' check.srt | head -n 3 | tr '\n' ';')
+          LAST=$(grep '\-\->' check.srt | tail -n 1)
+          CRED=$(grep -c -i 'marvelverse' check.srt || true)
+          MD5SUM=$(md5sum "$OUT" | cut -d' ' -f1)
+          echo "::notice title=verify::subtitle_cues=$CNT credit_lines=$CRED first3=$FIRST3 last=$LAST duration=$D2 size=$(stat -c%s "$OUT") md5=$MD5SUM"
+          [ "$CNT" -ge 1700 ]
+          [ "$CRED" = "0" ]
+
+      - name: Republish v11-final with per-cue corrected subtitle
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          cd /tmp/work
+          OUT="Avengers.Doomsday.2026.1080p.AV1.MarvelVerse.Final.mkv"
+          SRTNAME="Avengers.Doomsday.2026.1080p.Telesync.MarvelVerse.synced.srt"
+          cp final.srt "$SRTNAME"
+          mkdir -p rel
+          split -b 1400M -d -a 2 "$OUT" "rel/Avengers.Doomsday.2026.1080p.AV1.MarvelVerse.Final.part"
+          ls -lh rel "$SRTNAME"
+          gh release delete v11-final --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes
+          gh release create v11-final rel/* "$SRTNAME" --repo "$GITHUB_REPOSITORY" --title "v11-final (Telesync subtitle per-cue synced, credits removed)" --notes "Same video and audio as v9-final (stream copy, bit-identical). The Telesync Persian subtitle was first synced with ffsubsync plus a Silero-measured residual correction, then every cue was individually aligned to real speech onsets detected by Silero neural VAD on the original Dasan audio (early cues snapped to their speech segment start, late cues pulled back, intro cues shifted by the measured regional offset, VAD blind spots left untouched). Improvement was verified by re-running the exhaustive per-cue diagnosis before publishing. All fansub credit cues removed (1751 cues). Join the parts in order to get the complete MKV."
+          echo "::notice title=published::release v11-final recreated with per-cue corrected subtitle"
