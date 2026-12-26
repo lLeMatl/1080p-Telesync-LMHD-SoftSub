@@ -33,14 +33,12 @@ jobs:
           ffmpeg -y -v error -i joined.mkv -map 0:a:0 -ac 1 -ar 16000 -c:a pcm_s16le audio.wav
           ls -lh audio.wav
 
-      - name: Silence detection (speech segments)
+      - name: Silence detection at multiple thresholds + fit per threshold
         run: |
           cd /tmp/work
-          ffmpeg -y -v info -i audio.wav -af silencedetect=noise=-35dB:d=0.30 -f null - 2>silence.log || true
-          grep -c silence_start silence.log || true
-          head -n 5 silence.log | tail -n 5
-
-      - name: Measure cue-to-speech offset fit
-        run: |
-          cd /tmp/work
-          python3 "$GITHUB_WORKSPACE/scripts/measure_speech_sync.py" silence.log "$GITHUB_WORKSPACE/assets/subtitles/Avengers.Doomsday.2026.Farsi.srt"
+          for TH in -45dB -55dB -65dB; do
+            ffmpeg -y -v info -i audio.wav -af silencedetect=noise=$TH:d=0.30 -f null - 2>silence_$TH.log || true
+            CNT=$(grep -c silence_start silence_$TH.log || true)
+            echo "::notice title=silence-count-$TH::log_segments=$CNT"
+            python3 "$GITHUB_WORKSPACE/scripts/measure_speech_sync.py" silence_$TH.log "$GITHUB_WORKSPACE/assets/subtitles/Avengers.Doomsday.2026.Farsi.srt" "$TH"
+          done

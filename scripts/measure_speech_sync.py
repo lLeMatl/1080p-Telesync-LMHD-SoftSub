@@ -72,9 +72,10 @@ def fit(xs, ys):
 
 def main():
     log_path, srt_path = sys.argv[1:3]
+    label = sys.argv[3] if len(sys.argv) > 3 else "x"
     starts = speech_starts(log_path)
     cues = parse_cues(srt_path)
-    print(f"::notice title=speech-data::speech_segments={len(starts)} cues={len(cues)}")
+    print(f"::notice title=speech-data-{label}::speech_segments={len(starts)} cues={len(cues)}")
 
     pts = []  # (cue_start, delta)
     for cs, body in cues:
@@ -93,7 +94,7 @@ def main():
             pts.append((cs, d))
 
     if not pts:
-        print("::notice title=speech-fit::no points")
+        print(f"::notice title=speech-fit-{label}::no points")
         return
 
     # Bucket medians (10-minute buckets)
@@ -104,13 +105,13 @@ def main():
         f"b{k*600}s={statistics.median(v):.2f}(n={len(v)})"
         for k, v in sorted(buckets.items())
     )
-    print(f"::notice title=speech-buckets::{btxt}")
+    print(f"::notice title=speech-buckets-{label}::{btxt}")
 
     # First-cue spot check
     if cues:
         c0 = cues[0][0]
         near = [round(s - c0, 2) for s in starts if abs(s - c0) <= 15]
-        print(f"::notice title=first-cue::cue0_start={c0:.3f} nearest_speech_deltas={near[:5]}")
+        print(f"::notice title=first-cue-{label}::cue0_start={c0:.3f} nearest_speech_deltas={near[:5]}")
 
     xs = [p[0] for p in pts]
     ys = [p[1] for p in pts]
@@ -126,7 +127,7 @@ def main():
     rmse = (sum(r * r for r in resid) / len(resid)) ** 0.5 if resid else 0.0
     t_end = cues[-1][0]
     print(
-        f"::notice title=speech-fit::n={len(xs)} a={a:.8f} b={b:.3f} rmse={rmse:.3f} "
+        f"::notice title=speech-fit-{label}::n={len(xs)} a={a:.8f} b={b:.3f} rmse={rmse:.3f} "
         f"delta0={b:.3f} delta3600={a*3600+b:.3f} delta_end={a*t_end+b:.3f}"
     )
 
