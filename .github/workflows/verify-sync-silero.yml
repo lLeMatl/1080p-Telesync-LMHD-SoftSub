@@ -24,6 +24,14 @@ jobs:
           ffmpeg -hide_banner -version | head -n 1
           python3 -c "import torch; print('torch', torch.__version__)"
           "$HOME/.local/bin/ffsubsync" -v || true
+          python3 - <<'PY' 2>&1 | sed 's/\x1b\[[0-9;]*m//g' | tr '\n' ';' | cut -c1-900
+          import torch
+          try:
+              m = torch.hub.load("snakers4/silero-vad", "silero_vad")
+              print("::notice title=silero-preflight::model loaded ok")
+          except Exception as e:
+              print(f"::notice title=silero-preflight::FAILED {type(e).__name__}: {e}")
+          PY
 
       - name: Download raw (Dasan) and v11-final; join v11; extract raw wav + v11 subtitle
         env:
@@ -37,28 +45,30 @@ jobs:
           cat dl_v11/*.part* > v11.mkv
           cp dl_v11/*.synced.srt final_v11.srt
           ffmpeg -y -v error -i raw.mkv -map 0:a:0 -ac 1 -ar 16000 -c:a pcm_s16le raw_audio.wav
-          TELE="$GITHUB_WORKSPACE/assets/subtitles/Avengers.Doomsday.2026.1080p.Telesync.MarvelVerse.srt"
+          TELE="$GITHUB_WORKSPACE/assets/subtitles/Avengers.Doomsday.2026.1080p.Telesync.Marvelverse.srt"
+          [ -f "$TELE" ] || TELE="$GITHUB_WORKSPACE/assets/subtitles/Avengers.Doomsday.2026.1080p.Telesync.MarvelVerse.srt"
           python3 "$GITHUB_WORKSPACE/scripts/filter_credits.py" "$TELE" clean.srt
           ls -lh raw.mkv v11.mkv raw_audio.wav final_v11.srt clean.srt
           echo "::notice title=inputs::v11_cues=$(grep -c '\-\->' final_v11.srt) clean_cues=$(grep -c '\-\->' clean.srt)"
 
-      - name: Silero/WebRTC residual offsets for v11 subtitle (and original baseline)
+      - name: Silero residual offsets for v11 subtitle (and original baseline)
         run: |
           cd /tmp/work
           export PATH="$HOME/.local/bin:$PATH"
-          strip_notes() { sed 's/\x1b\[[0-9;]*m//g' "$1" | grep -E 'score:|offset seconds:|split alignment|cue\(s\) offset|total of speech|Error|error:' | tr '\n' ';' | cut -c1-1400; }
+          tail_notes() { sed 's/\x1b\[[0-9;]*m//g' "$2" | grep -E 'score:|offset seconds:|split alignment|cue\(s\) offset|total of speech' | tr '\n' ';' | cut -c1-900; [ -s "$2" ] || echo "(empty log)"; }
+          run_case() {
+            TITLE="$1"; shift
+            OUTLOG="$1"; shift
+            ffsubsync "$@" 2>"$OUTLOG"; EC=$?
+            CORE=$(tail_notes x "$OUTLOG")
+            [ -n "$CORE" ] || CORE=$(sed 's/\x1b\[[0-9;]*m//g' "$OUTLOG" | tail -n 8 | tr '\n' ';' | cut -c1-900)
+            echo "::notice title=$TITLE::exit=$EC $CORE"
+          }
           echo "--- residual check: v11 subtitle (should be ~0 if sync is correct) ---"
-          ffsubsync raw_audio.wav -i final_v11.srt -o res_raw_global.srt --max-offset-seconds 60 --vad silero 2>res1.log || true
-          echo "::notice title=resid-raw-global-silero::$(strip_notes res1.log)"
-          ffsubsync raw_audio.wav -i final_v11.srt -o res_raw_piece.srt --max-offset-seconds 60 --split-penalty=7 --vad silero 2>res2.log || true
-          echo "::notice title=resid-raw-piecewise-silero::$(strip_notes res2.log)"
-          ffsubsync v11.mkv -i final_v11.srt -o res_v11_piece.srt --max-offset-seconds 60 --split-penalty=7 --vad silero 2>res3.log || true
-          echo "::notice title=resid-v11-piecewise-silero::$(strip_notes res3.log)"
-          ffsubsync raw_audio.wav -i final_v11.srt -o res_raw_webrtc.srt --max-offset-seconds 60 2>res4.log || true
-          echo "::notice title=resid-raw-global-webrtc::$(strip_notes res4.log)"
-          echo "--- baseline: original Telesync subtitle through Silero (what offset does it need?) ---"
-          ffsubsync raw_audio.wav -i clean.srt -o base_raw_global.srt --max-offset-seconds 60 --vad silero 2>base1.log || true
-          echo "::notice title=baseline-raw-global-silero::$(strip_notes base1.log)"
-          ffsubsync raw_audio.wav -i clean.srt -o base_raw_piece.srt --max-offset-seconds 60 --split-penalty=7 --vad silero 2>base2.log || true
-          echo "::notice title=baseline-raw-piecewise-silero::$(strip_notes base2.log)"
+          run_case resid-raw-global-silero res1.log raw_audio.wav -i final_v11.srt -o res_raw_global.srt --max-offset-seconds 60 --vad silero
+          run_case resid-raw-piecewise-silero res2.log raw_audio.wav -i final_v11.srt -o res_raw_piece.srt --max-offset-seconds 60 --split-penalty=7 --vad silero
+          run_case resid-v11-piecewise-silero res3.log v11.mkv -i final_v11.srt -o res_v11_piece.srt --max-offset-seconds 60 --split-penalty=7 --vad silero
+          echo "--- baseline: original Telesync subtitle through Silero ---"
+          run_case baseline-raw-global-silero base1.log raw_audio.wav -i clean.srt -o base_raw_global.srt --max-offset-seconds 60 --vad silero
+          run_case baseline-raw-piecewise-silero base2.log raw_audio.wav -i clean.srt -o base_raw_piece.srt --max-offset-seconds 60 --split-penalty=7 --vad silero
           ls -lh res_*.srt base_*.srt 2>/dev/null || true
