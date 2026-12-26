@@ -1,0 +1,105 @@
+name: Fix embedded subtitle sync + remove credits (video/audio copy)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  fix:
+    name: Rebuild final with corrected subtitles, publish v10-final
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install ffmpeg
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+          ffmpeg -hide_banner -version | head -n 1
+
+      - name: Download v9-final parts and join (complete file)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          mkdir -p /tmp/work && cd /tmp/work
+          gh release download v9-final --repo "$GITHUB_REPOSITORY" --dir .
+          ls -lh
+          cat *.part* > joined.mkv
+          SIZE=$(stat -c%s joined.mkv)
+          DUR=$(ffprobe -v error -show_entries format=duration -of csv=p=0 joined.mkv)
+          PROBE=$(ffprobe -v error -show_entries stream=codec_type,codec_name,width,height,sample_rate,channels,codec_tag_string -of csv=p=0 joined.mkv | tr '\n' ';')
+          echo "::notice title=joined-probe::size=$SIZE duration=$DUR streams=$PROBE"
+          ls -lh joined.mkv
+
+      - name: Correct subtitle sync vs site SRT and remove credits
+        run: |
+          set -e
+          cd /tmp/work
+          REF="$GITHUB_WORKSPACE/assets/subtitles/Avengers.Doomsday.2026.Farsi.srt"
+          NSUB=$(ffprobe -v error -select_streams s -show_entries stream=index -of csv=p=0 joined.mkv | grep -c . || true)
+          echo "::notice title=subtitle-streams::count=$NSUB"
+          [ "$NSUB" -ge 1 ]
+          BEST=""; BESTRATE=0
+          for i in $(seq 0 $((NSUB-1))); do
+            ffmpeg -y -v error -i joined.mkv -map 0:s:$i raw_$i.srt
+            if python3 "$GITHUB_WORKSPACE/scripts/correct_subtitle.py" raw_$i.srt "$REF" corrected_$i.srt > corr_$i.out 2>&1; then
+              echo "::notice title=subtry-$i::$(tr '\n' ';' < corr_$i.out)"
+              RATE=$(grep -o 'match_rate=[0-9.]*' corr_$i.out | cut -d= -f2)
+              if awk "BEGIN{exit !($RATE > $BESTRATE)}"; then BEST=$i; BESTRATE=$RATE; fi
+            else
+              echo "::notice title=subtry-$i-failed::$(tr '\n' ';' < corr_$i.out)"
+            fi
+          done
+          echo "::notice title=best-subtitle::stream=$BEST match_rate=$BESTRATE"
+          [ -n "$BEST" ]
+          cp corrected_$BEST.srt corrected.srt
+          ls -lh corrected.srt raw_$BEST.srt
+
+      - name: Remux with corrected subtitles (video/audio stream copy)
+        run: |
+          set -e
+          cd /tmp/work
+          OUT="Avengers.Doomsday.2026.1080p.AV1.MarvelVerse.Final.mkv"
+          ffmpeg -y -v error -i joined.mkv -i corrected.srt -map 0:v:0 -map 0:a:0 -map 1:0 -c:v copy -c:a copy -c:s srt -metadata:s:0 language=per -disposition:s:0 default "$OUT"
+          ls -lh "$OUT"
+          echo "::notice title=remuxed::size=$(stat -c%s "$OUT")"
+
+      - name: Verify (duration, video/audio packet hashes identical, subtitle count)
+        run: |
+          set -e
+          cd /tmp/work
+          OUT="Avengers.Doomsday.2026.1080p.AV1.MarvelVerse.Final.mkv"
+          D1=$(ffprobe -v error -show_entries format=duration -of csv=p=0 joined.mkv)
+          D2=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$OUT")
+          python3 -c "import sys; d=abs(float('$D1')-float('$D2')); print(f'duration joined=$D1 fixed=$D2 diff={d:.3f}'); sys.exit(0 if d<3 else 1)"
+          HV1=$(ffmpeg -v error -i joined.mkv -map 0:v:0 -c copy -f md5 - 2>/dev/null | grep MD5 | cut -d= -f2)
+          HV2=$(ffmpeg -v error -i "$OUT" -map 0:v:0 -c copy -f md5 - 2>/dev/null | grep MD5 | cut -d= -f2)
+          echo "::notice title=video-packets::joined=$HV1 fixed=$HV2 identical=$([ "$HV1" = "$HV2" ] && echo yes || echo NO)"
+          [ "$HV1" = "$HV2" ]
+          HA1=$(ffmpeg -v error -i joined.mkv -map 0:a:0 -c copy -f md5 - 2>/dev/null | grep MD5 | cut -d= -f2)
+          HA2=$(ffmpeg -v error -i "$OUT" -map 0:a:0 -c copy -f md5 - 2>/dev/null | grep MD5 | cut -d= -f2)
+          echo "::notice title=audio-packets::joined=$HA1 fixed=$HA2 identical=$([ "$HA1" = "$HA2" ] && echo yes || echo NO)"
+          [ "$HA1" = "$HA2" ]
+          ffmpeg -y -v error -i "$OUT" -map 0:s:0 check.srt
+          CNT=$(grep -c '\-\->' check.srt)
+          SDUR=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$OUT")
+          MD5SUM=$(md5sum "$OUT" | cut -d' ' -f1)
+          echo "::notice title=verify::subtitle_cues=$CNT duration=$SDUR size=$(stat -c%s "$OUT") md5=$MD5SUM"
+          ffprobe -v error -show_entries stream=codec_type,codec_name,width,height,sample_rate,channels -show_entries format=duration,size -of default=noprint_wrappers=1 "$OUT"
+
+      - name: Publish release v10-final (split parts)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          cd /tmp/work
+          OUT="Avengers.Doomsday.2026.1080p.AV1.MarvelVerse.Final.mkv"
+          mkdir -p rel
+          split -b 1400M -d -a 2 "$OUT" "rel/Avengers.Doomsday.2026.1080p.AV1.MarvelVerse.Final.part"
+          ls -lh rel
+          gh release create v10-final rel/* --repo "$GITHUB_REPOSITORY" --title "v10-final (subtitle sync fix)" --notes "Same video and audio as v9-final (stream copy, bit-identical). Embedded Persian subtitle re-timed to match the movie and fansub credit cues removed. Join the two parts in order to get the complete MKV."
+          echo "::notice title=published::release v10-final created"
