@@ -1,0 +1,68 @@
+name: Diagnose runtime difference and subtitle sync (raw vs v9 vs v7)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  diagnose:
+    name: Durations, stream start times, speech offset
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install ffmpeg
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+          ffmpeg -hide_banner -version | head -n 1
+
+      - name: Download raw (Dasan), v9-final and v7; join parts
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          mkdir -p /tmp/work && cd /tmp/work
+          curl -L --fail --retry 3 -o raw.mkv "https://dasan.ir/account/direct_download/15861913/7ccda97c70a0fd7b85b37b061a702c6105a84387720699546256df682fe18582/Avengers.Doomsday.2026.1080p.WEB-DL.LMHD.SoftSub.MarvelVerse.mkv"
+          mkdir -p dl_v9 dl_v7
+          gh release download v9-final --repo "$GITHUB_REPOSITORY" --dir dl_v9
+          gh release download v7 --repo "$GITHUB_REPOSITORY" --dir dl_v7
+          cat dl_v9/*.part* > v9.mkv
+          cat dl_v7/*.part* > v7.mkv
+          ls -lh raw.mkv v9.mkv v7.mkv
+          stat -c '%n %s' raw.mkv v9.mkv v7.mkv
+
+      - name: Probe durations and per-stream start times
+        run: |
+          set -e
+          cd /tmp/work
+          for L in raw v9 v7; do
+            ffprobe -v error -show_entries stream=codec_type,codec_name,start_time,duration -show_entries format=duration,start_time -of default=noprint_wrappers=1 $L.mkv > probe_$L.txt
+            echo "::notice title=probe-$L::$(tr '\n' ';' < probe_$L.txt)"
+          done
+
+      - name: Embedded subtitle vs site SRT (fit + first cues)
+        run: |
+          cd /tmp/work
+          REF="$GITHUB_WORKSPACE/assets/subtitles/Avengers.Doomsday.2026.Farsi.srt"
+          for L in raw v9 v7; do
+            ffmpeg -y -v error -i $L.mkv -map 0:s:0 sub_$L.srt || true
+            FIRST=$(grep -m1 '\-\->' sub_$L.srt 2>/dev/null || echo none)
+            CNT=$(grep -c '\-\->' sub_$L.srt 2>/dev/null || echo 0)
+            echo "::notice title=subinfo-$L::cues=$CNT first=$FIRST"
+            echo "::notice title=sub-vs-site-$L::$(python3 "$GITHUB_WORKSPACE/scripts/correct_subtitle.py" sub_$L.srt "$REF" /tmp/o_$L.srt 2>&1 | tr '\n' ';')"
+          done
+
+      - name: Speech RMS sync fit for v9 and v7
+        run: |
+          cd /tmp/work
+          for L in v9 v7; do
+            ffmpeg -y -v error -i $L.mkv -map 0:a:0 -ac 1 -ar 16000 -c:a pcm_s16le ${L}_audio.wav || true
+            ffmpeg -y -v info -i ${L}_audio.wav -af asetnsamples=n=1600,astats=metadata=1,ametadata=print:key=lavfi.astats.1.RMS_level:file=rms_$L.txt -f null - 2>rms_$L.log || true
+            ls -lh rms_$L.txt || true
+            head -n 4 rms_$L.txt || true
+            python3 "$GITHUB_WORKSPACE/scripts/measure_rms_sync.py" rms_$L.txt sub_$L.srt $L || true
+          done
