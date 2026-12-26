@@ -7,6 +7,11 @@ jobs:
   provide:
     runs-on: ubuntu-latest
     steps:
+      - name: Install ffmpeg
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+          ffmpeg -version | head -n 1
       - name: Join v11 and extract audio stream copy to v11-final release
         env:
           GH_TOKEN: ${{ github.token }}
