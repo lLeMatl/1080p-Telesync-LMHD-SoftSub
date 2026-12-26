@@ -32,6 +32,8 @@ def parse_rms(path):
         elif cur is not None:
             m = RMS_RE.search(line)
             if m:
+                if pts and cur == pts[-1][0]:
+                    continue
                 v = m.group(1)
                 db = -120.0 if v in ("inf", "-inf") else float(v)
                 pts.append((cur, db))
