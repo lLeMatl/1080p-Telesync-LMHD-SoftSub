@@ -1,0 +1,33 @@
+name: Provide film audio track as separate file
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  provide:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Join v11 and extract audio stream copy to v11-final release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set +e
+          mkdir -p /tmp/work && cd /tmp/work
+          gh release download v11-final --pattern 'Avengers.Doomsday.2026.1080p.AV1.MarvelVerse.Final.part*' --dir . >dl.out 2>dl.err; EC=$?
+          echo "::notice title=download::exit=$EC err=$(cat dl.err | tr '\n' ';' | cut -c1-900)"
+          if [ "$EC" != "0" ]; then exit 1; fi
+          cat Avengers.Doomsday.2026.1080p.AV1.MarvelVerse.Final.part00 Avengers.Doomsday.2026.1080p.AV1.MarvelVerse.Final.part01 > v11.mkv
+          ls -lh v11.mkv
+          INFO=$(ffprobe -v error -select_streams a:0 -show_entries stream=codec_name,bit_rate,duration -of default=noprint_wrappers=1 v11.mkv | tr '\n' ';')
+          echo "::notice title=audio-info::$INFO"
+          ffmpeg -y -v error -i v11.mkv -map 0:a:0 -c copy "Avengers.Doomsday.2026.V7.audio.m4a"; EC=$?
+          echo "::notice title=extract::exit=$EC"
+          if [ "$EC" != "0" ]; then exit 1; fi
+          SIZE=$(stat -c %s "Avengers.Doomsday.2026.V7.audio.m4a")
+          echo "::notice title=audio-size::bytes=$SIZE"
+          ls -lh "Avengers.Doomsday.2026.V7.audio.m4a"
+          gh release upload v11-final "Avengers.Doomsday.2026.V7.audio.m4a" --clobber >ul.out 2>ul.err; EC=$?
+          echo "::notice title=upload::exit=$EC err=$(cat ul.err | tr '\n' ';' | cut -c1-900)"
+          if [ "$EC" != "0" ]; then exit 1; fi
+          echo "::notice title=published::Avengers.Doomsday.2026.V7.audio.m4a uploaded to v11-final"
