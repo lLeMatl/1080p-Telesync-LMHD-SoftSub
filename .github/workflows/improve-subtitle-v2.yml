@@ -81,24 +81,35 @@ jobs:
           set +o pipefail
           cd /tmp/work
           echo "::notice title=resources::$(free -m | head -n 2 | tr '\n' ';') $(df -h /tmp/work | tail -n 1)"
-          python3 "$GITHUB_WORKSPACE/scripts/diagnose_all_cues.py" raw_audio.wav FINAL:final_v11.srt FIXED:final.srt 2>diag.err | tee diag.out
-          EC=${PIPESTATUS[0]}
-          echo "::notice title=diag-stderr::exit=$EC $(tail -n 12 diag.err | tr '\n' ';' | cut -c1-1400)"
-          echo "::notice title=diag-plain::$(grep -E '^(FINAL|FIXED) early=' diag.out | tr '\n' ';' | cut -c1-900)"
-          echo "::notice title=percueline::$(grep '^PERCUE' fix.out | cut -c1-900)"
-          EF=$(grep -o '^FINAL early=[0-9]*' diag.out | head -n1 | cut -d= -f2 || true)
-          EX=$(grep -o '^FIXED early=[0-9]*' diag.out | head -n1 | cut -d= -f2 || true)
-          FIXEDN=$(grep -o 'fixed=[0-9]*' fix.out | head -n1 | cut -d= -f2 || true)
-          echo "::notice title=v2-gate::FINAL_early=$EF FIXED_early=$EX applied_fixes=$FIXEDN diag_exit=$EC"
-          case "$EF" in ''|*[!0-9]*) EF=99999 ;; esac
-          case "$EX" in ''|*[!0-9]*) EX=99999 ;; esac
-          case "$FIXEDN" in ''|*[!0-9]*) FIXEDN=0 ;; esac
-          if [ "$EC" = "0" ] && [ "$EX" -le "$EF" ] && [ "$FIXEDN" -ge 1 ]; then
-            echo "improvement confirmed"
-          else
+          timeout 1200 python3 -u "$GITHUB_WORKSPACE/scripts/diagnose_all_cues.py" raw_audio.wav FINAL:final_v11.srt FIXED:final.srt >diag.out 2>diag.err
+          EC=$?
+          echo "diagnose exit=$EC out_lines=$(wc -l < diag.out) err_lines=$(wc -l < diag.err)"
+          DIAG_EC=$EC python3 - <<'PY'
+          import os, re, sys
+          diag = open("diag.out", encoding="utf-8", errors="replace").read()
+          fix = open("fix.out", encoding="utf-8", errors="replace").read()
+          err = open("diag.err", encoding="utf-8", errors="replace").read()
+          def g(pat, txt):
+              m = re.search(pat, txt, re.M)
+              return m.group(1) if m else None
+          ef = g(r"^FINAL early=(\d+)", diag)
+          ex = g(r"^FIXED early=(\d+)", diag)
+          sums = re.findall(r"total=\d+ early=\d+ early50=\d+ late=\d+ blind=(\d+)", diag)
+          fixedn = g(r"fixed=(\d+)", fix)
+          ec = os.environ.get("DIAG_EC", "?")
+          errtail = ";".join(err.strip().splitlines()[-6:])[-700:]
+          print(f"::notice title=v2-verdict::diag_exit={ec} FINAL_early={ef} FIXED_early={ex} applied_fixes={fixedn} blinds={sums} errtail={errtail}")
+          ok = (ec == "0" and ef is not None and ex is not None and fixedn is not None and int(ex) <= int(ef) and int(fixedn) >= 1)
+          print("VERDICT:", "PASS" if ok else "FAIL")
+          sys.exit(0 if ok else 1)
+          PY
+          GEC=$?
+          echo "gate python exit=$GEC"
+          if [ "$GEC" != "0" ]; then
             echo "gate failed - aborting before publish"
             exit 1
           fi
+          echo "improvement confirmed"
 
       - name: Correlation check on raw and v11 audio
         run: |
