@@ -48,7 +48,7 @@ jobs:
           ls -lh raw_audio.wav v11_audio.wav final_v11.srt clean.srt
           echo "::notice title=inputs::v11_cues=$(grep -c '\-\->' final_v11.srt) clean_cues=$(grep -c '\-\->' clean.srt)"
 
-      - name: Silero speech-sync measurement (raw wav: baseline + v11; v11 wav: v11)
+      - name: Silero speech-sync measurement (raw baseline and v11, v11 audio)
         run: |
           cd /tmp/work
           echo "--- raw audio: original Telesync (BASE) vs v11 synced (FINAL) ---"
