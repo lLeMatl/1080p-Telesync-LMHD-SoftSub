@@ -1,0 +1,65 @@
+name: Swap subtitle in final film and upload to Drive
+on:
+  workflow_dispatch:
+    inputs:
+      upload_uri:
+        description: 'One-time resumable upload URI (from Drive connector)'
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  swap:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install ffmpeg
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+      - name: Download v11-final and join parts
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set +e
+          mkdir -p /tmp/work && cd /tmp/work
+          gh release download v11-final --pattern 'Avengers.Doomsday.2026.1080p.AV1.MarvelVerse.Final.part*' --dir . >dl.out 2>dl.err; EC=$?
+          echo "::notice title=download::exit=$EC err=$(cat dl.err | tr '\n' ';' | cut -c1-700)"
+          if [ "$EC" != "0" ]; then exit 1; fi
+          cat Avengers.Doomsday.2026.1080p.AV1.MarvelVerse.Final.part00 Avengers.Doomsday.2026.1080p.AV1.MarvelVerse.Final.part01 > v11.mkv
+          ls -lh v11.mkv
+      - name: Remux with user subtitle and verify streams
+        run: |
+          set +e
+          cd /tmp/work
+          SUB="$GITHUB_WORKSPACE/srt2.srt"
+          echo "::notice title=sub-cues::$(grep -c -- '-->' "$SUB")"
+          ffmpeg -y -v error -i v11.mkv -i "$SUB" -map 0:v:0 -map 0:a:0 -map 1:0 -c:v copy -c:a copy -c:s srt -metadata:s:0 language=per -disposition:s:0 default out.mkv; EC=$?
+          echo "::notice title=remux::exit=$EC"
+          if [ "$EC" != "0" ]; then exit 1; fi
+          D1=$(ffprobe -v error -show_entries format=duration -of csv=p=0 v11.mkv)
+          D2=$(ffprobe -v error -show_entries format=duration -of csv=p=0 out.mkv)
+          python3 -c "import sys; d=abs(float('$D1')-float('$D2')); print(f'durations v11=$D1 new=$D2 diff={d:.3f}'); sys.exit(0 if d<3 else 1)"; EC=$?
+          echo "::notice title=duration-check::exit=$EC"
+          if [ "$EC" != "0" ]; then exit 1; fi
+          HV1=$(ffmpeg -v error -i v11.mkv -map 0:v:0 -c copy -f md5 - 2>/dev/null | grep MD5 | cut -d= -f2)
+          HV2=$(ffmpeg -v error -i out.mkv -map 0:v:0 -c copy -f md5 - 2>/dev/null | grep MD5 | cut -d= -f2)
+          echo "::notice title=video-packets::v11=$HV1 new=$HV2 identical=$([ "$HV1" = "$HV2" ] && echo yes || echo NO)"
+          if [ "$HV1" != "$HV2" ]; then exit 1; fi
+          HA1=$(ffmpeg -v error -i v11.mkv -map 0:a:0 -c copy -f md5 - 2>/dev/null | grep MD5 | cut -d= -f2)
+          HA2=$(ffmpeg -v error -i out.mkv -map 0:a:0 -c copy -f md5 - 2>/dev/null | grep MD5 | cut -d= -f2)
+          echo "::notice title=audio-packets::v11=$HA1 new=$HA2 identical=$([ "$HA1" = "$HA2" ] && echo yes || echo NO)"
+          if [ "$HA1" != "$HA2" ]; then exit 1; fi
+          ffmpeg -y -v error -i out.mkv -map 0:s:0 check.srt
+          echo "::notice title=embedded-cues::$(grep -c -- '-->' check.srt) out_size=$(stat -c%s out.mkv)"
+      - name: Upload remuxed film to Drive
+        env:
+          DRIVE_UPLOAD_URI: ${{ inputs.upload_uri }}
+        run: |
+          set +e
+          cd /tmp/work
+          python3 -u "$GITHUB_WORKSPACE/scripts/drive-upload.py" out.mkv; EC=$?
+          echo "::notice title=drive-upload::exit=$EC"
+          if [ "$EC" != "0" ]; then exit 1; fi
