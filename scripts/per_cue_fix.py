@@ -100,10 +100,10 @@ def main():
                     early_deltas_180.append(dn)
             elif dn > EARLY_MAX:
                 cats[i] = "BLIND"
+        else:
+            cats[i] = "BLIND"
 
-    # Intro regional shift for cues before the first detected segment.
-    intro_shift = 0.0
-    intro_idx = []
+    # Intro regional shift for cues before the first intro_idx = []
     if len(starts) and early_deltas_180:
         intro_shift = float(np.clip(np.median(early_deltas_180), 0.5, 2.0))
         first_seg = float(starts[0])
@@ -114,6 +114,29 @@ def main():
                 deltas[i] = intro_shift
                 cats[i] = "INTROFIX"
                 intro_idx.append(i + 1)
+
+    # Blind-regional pass: VAD-blind cues inherit the median applied
+    # shift of nearby (+/-180 s) fixed cues when those shifts agree
+    # tightly (IQR <= 0.5 s, at least 5 neighbours, shift >= 0.15 s).
+    fixed_cats = ("EARLYFIX", "LATEFIX", "INTROFIX")
+    starts_arr = [c[0] for c in cues]
+    for i, (s, e, _b) in enumerate(cues):
+        if cats[i] != "BLIND":
+            continue
+        neigh = [deltas[j] for j in range(n)
+                 if cats[j] in fixed_cats and abs(starts_arr[j] - s) <= 180.0]
+        if len(neigh) < 5:
+            continue
+        arr = np.array(neigh)
+        med = float(np.median(arr))
+        iqr = float(np.percentile(arr, 75) - np.percentile(arr, 25))
+        if iqr <= 0.5:
+            shift = float(np.clip(med, -2.0, 2.0))
+            if abs(shift) >= 0.15:
+                new_s[i] = s + shift
+                new_e[i] = e + shift
+                deltas[i] = shift
+                cats[i] = "BLINDREG"
 
     # Post-pass: duration floor and next-cue overlap clamp.
     for i in range(n):
