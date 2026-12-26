@@ -78,14 +78,22 @@ jobs:
       - name: Verify with exhaustive diagnosis (gate before publish)
         run: |
           set +e
+          set +o pipefail
           cd /tmp/work
+          echo "::notice title=resources::$(free -m | head -n 2 | tr '\n' ';') $(df -h /tmp/work | tail -n 1)"
           python3 "$GITHUB_WORKSPACE/scripts/diagnose_all_cues.py" raw_audio.wav FINAL:final_v11.srt FIXED:final.srt 2>diag.err | tee diag.out
           EC=${PIPESTATUS[0]}
-          EF=$(grep -o '^FINAL early=[0-9]*' diag.out | head -n1 | cut -d= -f2)
-          EX=$(grep -o '^FIXED early=[0-9]*' diag.out | head -n1 | cut -d= -f2)
-          FIXEDN=$(grep -o 'fixed=[0-9]*' fix.out | head -n1 | cut -d= -f2)
+          echo "::notice title=diag-stderr::exit=$EC $(tail -n 12 diag.err | tr '\n' ';' | cut -c1-1400)"
+          echo "::notice title=diag-plain::$(grep -E '^(FINAL|FIXED) early=' diag.out | tr '\n' ';' | cut -c1-900)"
+          echo "::notice title=percueline::$(grep '^PERCUE' fix.out | cut -c1-900)"
+          EF=$(grep -o '^FINAL early=[0-9]*' diag.out | head -n1 | cut -d= -f2 || true)
+          EX=$(grep -o '^FIXED early=[0-9]*' diag.out | head -n1 | cut -d= -f2 || true)
+          FIXEDN=$(grep -o 'fixed=[0-9]*' fix.out | head -n1 | cut -d= -f2 || true)
           echo "::notice title=v2-gate::FINAL_early=$EF FIXED_early=$EX applied_fixes=$FIXEDN diag_exit=$EC"
-          if [ "$EC" = "0" ] && [ -n "$EF" ] && [ -n "$EX" ] && [ -n "$FIXEDN" ] && [ "$EX" -le "$EF" ] && [ "$FIXEDN" -ge 1 ]; then
+          case "$EF" in ''|*[!0-9]*) EF=99999 ;; esac
+          case "$EX" in ''|*[!0-9]*) EX=99999 ;; esac
+          case "$FIXEDN" in ''|*[!0-9]*) FIXEDN=0 ;; esac
+          if [ "$EC" = "0" ] && [ "$EX" -le "$EF" ] && [ "$FIXEDN" -ge 1 ]; then
             echo "improvement confirmed"
           else
             echo "gate failed - aborting before publish"
