@@ -34,7 +34,7 @@ jobs:
         run: |
           mkdir -p _site/assets/subtitles _site/assets/frames
           cp index.html _site/
-          cp assets/subtitles/Avengers.Doomsday.2026.Farsi.vtt assets/subtitles/Avengers.Doomsday.2026.Farsi.srt _site/assets/subtitles/
+          cp assets/subtitles/Avengers.Doomsday.2026.Farsi.vtt assets/subtitles/Avengers.Doomsday.2026.Farsi.srt assets/subtitles/Avengers.Doomsday.2026.V7.1080p.srt _site/assets/subtitles/
           cp assets/frames/sample-1.webp assets/frames/sample-2.webp assets/frames/sample-3.webp assets/frames/sample-4.webp _site/assets/frames/
           find _site -type f -exec ls -lh {} +
       - name: Setup Pages
